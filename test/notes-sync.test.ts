@@ -12,6 +12,8 @@ import {
 	fileHeader,
 	formatEntry,
 	notePath,
+	obsidianAppConfigPath,
+	pickVault,
 	projectNameFromRemote,
 	sanitizeFileName,
 	sanitizeTag,
@@ -93,6 +95,21 @@ describe("formatting", () => {
 		assert.match(validateConfig({ logCompaction: "yes" }).error ?? "", /logCompaction/);
 		assert.ok(validateConfig({ logCompaction: true }).config);
 		assert.match(validateConfig([]).error ?? "", /JSON object/);
+	});
+});
+
+describe("vault detection", () => {
+	it("knows where Obsidian keeps its vault list", () => {
+		assert.equal(obsidianAppConfigPath("win32", "C:\\Users\\me", { APPDATA: "C:\\Users\\me\\AppData\\Roaming" }), "C:\\Users\\me\\AppData\\Roaming\\obsidian\\obsidian.json");
+		assert.equal(obsidianAppConfigPath("win32", "C:\\Users\\me", {}), "C:\\Users\\me\\AppData\\Roaming\\obsidian\\obsidian.json");
+		assert.equal(obsidianAppConfigPath("darwin", "/Users/me", {}), "/Users/me/Library/Application Support/obsidian/obsidian.json");
+		assert.equal(obsidianAppConfigPath("linux", "/home/me", { XDG_CONFIG_HOME: "/cfg" }), "/cfg/obsidian/obsidian.json");
+	});
+	it("picks the open vault, else the most recently used, else nothing", () => {
+		assert.equal(pickVault({ vaults: { a: { path: "/v/a", ts: 5 }, b: { path: "/v/b", ts: 9, open: true }, c: { path: "/v/c", ts: 99 } } }), "/v/b");
+		assert.equal(pickVault({ vaults: { a: { path: "/v/a", ts: 5 }, c: { path: "/v/c", ts: 99 } } }), "/v/c");
+		assert.equal(pickVault({ vaults: { bad: { ts: 1 } } }), undefined);
+		assert.equal(pickVault("nope"), undefined);
 	});
 });
 

@@ -22,7 +22,9 @@ it to call the tool only when you explicitly ask.
 
 ## Setup
 
-Copy `notes-sync.example.json` to `~/.pi/agent/notes-sync.json` (`%USERPROFILE%\.pi\agent\` on
+With Obsidian installed, nothing is required: notes go to `Pi Notes/` inside the vault Obsidian
+currently has open (the first save tells you which). To pin a vault or change the layout, copy
+`notes-sync.example.json` to `~/.pi/agent/notes-sync.json` (`%USERPROFILE%\.pi\agent\` on
 Windows) and point `vault` at your vault root (a Windows path needs doubled backslashes in JSON,
 e.g. `"C:\\Users\\me\\Obsidian\\Work"`):
 
@@ -38,7 +40,7 @@ e.g. `"C:\\Users\\me\\Obsidian\\Work"`):
 
 | Key | Meaning |
 |---|---|
-| `vault` / `folder` | Notes land in `<vault>/<folder>`. Without `vault`, they go to `~/.pi/agent/notes` and pi tells you once. |
+| `vault` / `folder` | Notes land in `<vault>/<folder>`. Without `vault`, the vault Obsidian currently has open (read from Obsidian's own `obsidian.json`) is used and pi tells you once; with no Obsidian at all they go to `~/.pi/agent/notes`. |
 | `layout` | `project` (default): `<folder>/<project>.md`. `daily`: `<folder>/<project>/YYYY-MM-DD.md`. |
 | `tags` | Added to every entry (default `["pi"]`). |
 | `modelTool` | Register the `save_note` tool for the model (default `true`). |

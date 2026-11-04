@@ -1,0 +1,29 @@
+{
+  "vault": "C:\\Users\\me\\Documents\\obsidian\\notes",
+  "dailyLog": {
+    "folder": "Daily Log",
+    "fileName": "{{date}}.md",
+    "tags": ["daily-log", "pi"],
+    "linkFolders": ["Clients", "Projects"],
+    "style": "Keep it under 500 words. Mention client names, not internal ticket numbers."
+  },
+  "git": {
+    "roots": ["D:\\vibe-repos", "C:\\repos"],
+    "depth": 2,
+    "maxCommitsPerRepo": 40
+  },
+  "sessions": {
+    "pi": true,
+    "claude": true,
+    "maxSessions": 40,
+    "maxPrompts": 12
+  },
+  "mcp": {
+    "enabled": "auto",
+    "name": "obsidian",
+    "command": "docker",
+    "args": ["mcp", "gateway", "run", "--servers", "obsidian"],
+    "exposure": "codemode"
+  },
+  "restPort": 27124
+}

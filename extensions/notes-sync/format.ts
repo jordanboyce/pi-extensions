@@ -3,9 +3,28 @@
  * Markdown rendering. No pi imports so it can be unit tested.
  */
 
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 
 export type NoteKind = "note" | "decision" | "arch" | "todo";
+
+/** Where Obsidian keeps its list of vaults (`obsidian.json`), per platform. */
+export function obsidianAppConfigPath(platform: string, home: string, env: NodeJS.ProcessEnv): string {
+	if (platform === "win32") return win32.join(env.APPDATA || win32.join(home, "AppData", "Roaming"), "obsidian", "obsidian.json");
+	if (platform === "darwin") return posix.join(home, "Library", "Application Support", "obsidian", "obsidian.json");
+	return posix.join(env.XDG_CONFIG_HOME || posix.join(home, ".config"), "obsidian", "obsidian.json");
+}
+
+/** The vault Obsidian has open from its `obsidian.json`, else the most recently used one; undefined when there is none. */
+export function pickVault(json: unknown): string | undefined {
+	if (!isPlainObject(json) || !isPlainObject(json.vaults)) return undefined;
+	let best: { path: string; ts: number; open: boolean } | undefined;
+	for (const v of Object.values(json.vaults)) {
+		if (!isPlainObject(v) || typeof v.path !== "string" || !v.path) continue;
+		const cand = { path: v.path, ts: typeof v.ts === "number" ? v.ts : 0, open: v.open === true };
+		if (!best || (cand.open && !best.open) || (cand.open === best.open && cand.ts > best.ts)) best = cand;
+	}
+	return best?.path;
+}
 export const NOTE_KINDS: readonly NoteKind[] = ["note", "decision", "arch", "todo"];
 
 export interface JoplinConfig {

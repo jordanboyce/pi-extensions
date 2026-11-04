@@ -12,6 +12,7 @@
  *   /notes [path|open|recent]
  */
 
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -27,6 +28,8 @@ import {
 	formatEntry,
 	NOTE_KINDS,
 	notePath,
+	obsidianAppConfigPath,
+	pickVault,
 	projectNameFromRemote,
 	validateConfig,
 	type NoteEntry,
@@ -44,8 +47,22 @@ interface Loaded {
 	config: NotesConfig;
 	/** Directory entries are written into. */
 	dir: string;
-	/** True when nothing was configured and we fell back to ~/.pi/agent/notes. */
+	/** The vault the directory lives in: configured, or the one Obsidian has open. Unset for PI_NOTES_DIR and the fallback. */
+	vault?: string;
+	/** True when `vault` came from Obsidian's own config rather than notes-sync.json. */
+	detected: boolean;
+	/** True when nothing was configured or detected and we fell back to ~/.pi/agent/notes. */
 	isFallback: boolean;
+}
+
+/** The vault Obsidian currently has open (or last used), from its own obsidian.json; undefined when Obsidian is not installed. */
+async function detectVault(): Promise<string | undefined> {
+	try {
+		const vault = pickVault(JSON.parse(await readFile(obsidianAppConfigPath(process.platform, homedir(), process.env), "utf8")));
+		return vault && existsSync(vault) ? vault : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 async function loadConfig(): Promise<Loaded> {
@@ -58,10 +75,13 @@ async function loadConfig(): Promise<Loaded> {
 	} catch (e) {
 		if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
 	}
+	const folder = config.folder ?? "Pi Notes";
 	const override = process.env.PI_NOTES_DIR;
-	if (override) return { config, dir: override, isFallback: false };
-	if (config.vault) return { config, dir: join(config.vault, config.folder ?? "Pi Notes"), isFallback: false };
-	return { config, dir: join(agentDir(), "notes"), isFallback: true };
+	if (override) return { config, dir: override, detected: false, isFallback: false };
+	if (config.vault) return { config, dir: join(config.vault, folder), vault: config.vault, detected: false, isFallback: false };
+	const detected = await detectVault();
+	if (detected) return { config, dir: join(detected, folder), vault: detected, detected: true, isFallback: false };
+	return { config, dir: join(agentDir(), "notes"), detected: false, isFallback: true };
 }
 
 export default async function notesSync(pi: ExtensionAPI) {
@@ -96,6 +116,8 @@ export default async function notesSync(pi: ExtensionAPI) {
 		path: string;
 		warnings: string[];
 		fallback: boolean;
+		/** Set when the vault was taken from Obsidian's own config rather than notes-sync.json. */
+		detectedVault?: string;
 	}
 
 	async function save(cwd: string, kind: NoteKind, text: string, title?: string): Promise<SaveResult> {
@@ -124,7 +146,7 @@ export default async function notesSync(pi: ExtensionAPI) {
 				}
 			}
 		}
-		return { path, warnings, fallback: loaded.isFallback };
+		return { path, warnings, fallback: loaded.isFallback, detectedVault: loaded.detected ? loaded.vault : undefined };
 	}
 
 	async function run(ctx: ExtensionContext, kind: NoteKind, args: string): Promise<void> {
@@ -137,11 +159,13 @@ export default async function notesSync(pi: ExtensionAPI) {
 		try {
 			const r = await save(ctx.cwd, kind, text);
 			const lines = [`Saved ${kind} → ${r.path}`, ...r.warnings];
-			if (r.fallback && !announcedFallback) {
+			if (!announcedFallback && (r.fallback || r.detectedVault)) {
 				announcedFallback = true;
 				lines.push(
-					`No vault configured, so notes go to ${dirname(r.path)}. ` +
-						`Set "vault" in ${join(agentDir(), "notes-sync.json")} to write into Obsidian.`,
+					r.detectedVault
+						? `Using the vault Obsidian has open (${r.detectedVault}). Set "vault" in ${join(agentDir(), "notes-sync.json")} to pick another.`
+						: `No vault configured or detected, so notes go to ${dirname(r.path)}. ` +
+								`Set "vault" in ${join(agentDir(), "notes-sync.json")} to write into Obsidian.`,
 				);
 			}
 			ctx.ui.notify(lines.join("\n"), r.warnings.length ? "warning" : "info");
@@ -177,7 +201,8 @@ export default async function notesSync(pi: ExtensionAPI) {
 				const probe: NoteEntry = { kind: "note", text: "", project, branch, date: new Date() };
 				const path = notePath(loaded.dir, loaded.config, probe);
 				if (sub === "path") {
-					ctx.ui.notify(`${path}\n(project: ${project}${branch ? `, branch: ${branch}` : ""})`, "info");
+					const where = loaded.vault ? `vault: ${loaded.vault}${loaded.detected ? " (detected from Obsidian)" : ""}` : "no vault: local fallback folder";
+					ctx.ui.notify(`${path}\n(project: ${project}${branch ? `, branch: ${branch}` : ""}; ${where})`, "info");
 				} else if (sub === "recent") {
 					const rows = await recentEntries(path, 8);
 					ctx.ui.notify(rows.length ? rows.join("\n") : `No entries yet in ${path}`, "info");
@@ -186,11 +211,11 @@ export default async function notesSync(pi: ExtensionAPI) {
 					// otherwise the OS default app for .md gets it. The file may not exist yet: create it so the
 					// target opens instead of erroring.
 					await appendToNote(path, fileHeader(probe, loaded.config), "");
-					const target = loaded.config.vault ? `obsidian://open?path=${encodeURIComponent(path)}` : path;
+					const target = loaded.vault ? `obsidian://open?path=${encodeURIComponent(path)}` : path;
 					const [cmd, argv]: [string, string[]] =
 						process.platform === "win32" ? ["explorer.exe", [target]] : process.platform === "darwin" ? ["open", [target]] : ["xdg-open", [target]];
 					await pi.exec(cmd, argv, { timeout: 5000 }).catch(() => undefined); // explorer.exe exits 1 on success
-					ctx.ui.notify(`Opening ${path}${loaded.config.vault ? " in Obsidian" : ""}`, "info");
+					ctx.ui.notify(`Opening ${path}${loaded.vault ? " in Obsidian" : ""}`, "info");
 				} else {
 					ctx.ui.notify("Usage: /notes [path|open|recent]", "warning");
 				}
