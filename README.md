@@ -1,11 +1,12 @@
 # pi-extensions
 
 Extensions for the [pi](https://pi.dev) coding agent (`@earendil-works/pi-coding-agent`),
-written against the Pi 1.x extension API. They run on Windows, macOS and Linux.
+written against the Pi 1.5 extension API and tested on 1.5.2. They run on Windows, macOS and
+Linux.
 
 | Extension | What it does |
 |---|---|
-| [`env-switch`](extensions/env-switch/README.md) | Picks an env profile per repo (git remote, remote name, path) and swaps API keys/tokens in, so production keys and billing tiers never cross projects. Redacts secrets from tool output. |
+| [`env-switch`](extensions/env-switch/README.md) | Picks an env profile per repo (git remote, remote name, path) and swaps API keys/tokens in, so production keys and billing tiers never cross projects. Redacts secrets from tool output and blocks tool calls that would write an active secret into a file. |
 | [`notes-sync`](extensions/notes-sync/README.md) | `/note`, `/decision`, `/arch`, `/todo` append to a folder Obsidian watches (optionally Joplin), tagged with project and branch. |
 | [`git-context`](extensions/git-context/README.md) | Injects branch, recent commits, branch-only commits and uncommitted changes into the system prompt at startup. |
 | [`web-tools`](extensions/web-tools/README.md) | `web_fetch` (URL to readable Markdown, with redirect and private-address guards) and `web_search` (Brave Search or Tavily) tools for the model. |
@@ -78,6 +79,13 @@ they stay testable under plain `node --test`.
 
 Pi extensions run with your full user permissions. Read anything you add here before loading it.
 
+## Compatibility
+
+Tested against pi 1.5.2 with the dev dependencies pinned to `^1.5.2`; `npm run check` type-checks
+every extension against those exact types, so an API change in pi fails the build rather than a
+session. The subprocess handling (`maxBuffer`, `truncated`) needs pi 1.5.0 or newer; on older
+releases the options are ignored and an output-cap kill would be reported as a timeout.
+
 ## Adding another extension
 
 1. `extensions/<name>/index.ts` with `export default function (pi: ExtensionAPI) { … }`
@@ -89,5 +97,10 @@ Pi extensions run with your full user permissions. Read anything you add here be
    above, and a line to the config tree if it has a config file. Give it its own `README.md`.
 4. Don't start timers/watchers in the factory; use `session_start` and clean up in `session_shutdown`.
    A `tool_result` handler that replaces `content` must also return `structuredContent`, or pi drops it.
-5. Types and examples ship with pi: `docs/extensions.md` and `examples/extensions/` inside
-   `@earendil-works/pi-coding-agent`.
+5. Cap subprocess output: `pi.exec(..., { maxBuffer })` (pi 1.5+) and read `result.truncated`. Pi
+   reports an abort, a timeout and an output-cap kill all as `killed`, so tell them apart with
+   `truncated` and `ctx.signal.aborted` instead of calling every kill a timeout. Pass `ctx.signal`
+   to long-running work started from a handler so Esc cancels it.
+6. Types and examples ship with pi: `docs/extensions.md` and `examples/extensions/` inside
+   `@earendil-works/pi-coding-agent`. `docs/packages.md` covers `pi.changelogPath`, the manifest
+   field that makes `pi update` show this package's `CHANGELOG.md`.

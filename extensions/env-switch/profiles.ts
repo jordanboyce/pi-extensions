@@ -40,6 +40,8 @@ export interface EnvSwitchConfig {
 	default?: string;
 	/** Redact secret values from tool output before the model sees them. Default true. */
 	redact?: boolean;
+	/** Block tool calls that would copy an active secret's value into a file or a command. Default true. */
+	leakGuard?: boolean;
 }
 
 export interface RepoIdentity {
@@ -343,6 +345,54 @@ export function fingerprint(value: string): string {
 	return value.length >= 12 ? `…${value.slice(-4)}` : "set";
 }
 
+// ---------------------------------------------------------------------------
+// Secret leak guard
+// ---------------------------------------------------------------------------
+
+export interface Leak {
+	name: string;
+	/** The tool input field the value was found in, e.g. `content` or `edits[0].newText`. */
+	field: string;
+}
+
+/**
+ * The parts of a tool call that end up somewhere durable: file contents a write/edit puts on disk,
+ * and command lines a shell records. A secret that only lives in `process.env` cannot be
+ * committed; one copied through these can.
+ */
+export function toolTexts(toolName: string, input: unknown): { field: string; text: string }[] {
+	if (!isPlainObject(input)) return [];
+	const out: { field: string; text: string }[] = [];
+	if (toolName === "write" && typeof input.content === "string") out.push({ field: "content", text: input.content });
+	if (toolName === "edit" && Array.isArray(input.edits)) {
+		input.edits.forEach((edit, i) => {
+			if (isPlainObject(edit) && typeof edit.newText === "string") out.push({ field: `edits[${i}].newText`, text: edit.newText });
+		});
+	}
+	if ((toolName === "bash" || toolName === "powershell") && typeof input.command === "string") {
+		out.push({ field: "command", text: input.command });
+	}
+	return out;
+}
+
+/**
+ * First active secret whose literal value this call would persist, or undefined. Matches the
+ * value, not the name, so `${VAR}` references and the usual `export KEY=…`-free commands pass.
+ * Values below the redaction floor are ignored: they are too short to be secrets, and every
+ * longer one would match ordinary prose.
+ */
+export function findSecretLeak(toolName: string, input: unknown, secrets: Record<string, string>): Leak | undefined {
+	const entries = Object.entries(secrets)
+		.filter(([, value]) => value.length >= MIN_SECRET_LENGTH)
+		.sort((a, b) => b[1].length - a[1].length);
+	for (const { field, text } of toolTexts(toolName, input)) {
+		for (const [name, value] of entries) {
+			if (text.includes(value)) return { name, field };
+		}
+	}
+	return undefined;
+}
+
 /** Env var -> pi provider id, used only to hint when auth.json may shadow a switched key. */
 export const PROVIDER_ENV: Record<string, string> = {
 	ANTHROPIC_API_KEY: "anthropic",
@@ -406,5 +456,6 @@ export function validateConfig(raw: unknown): { config?: EnvSwitchConfig; error?
 		return { error: `default references unknown profile "${String(c.default)}"` };
 	}
 	if (c.redact !== undefined && typeof c.redact !== "boolean") return { error: '"redact" must be true or false' };
+	if (c.leakGuard !== undefined && typeof c.leakGuard !== "boolean") return { error: '"leakGuard" must be true or false' };
 	return { config: c as unknown as EnvSwitchConfig };
 }

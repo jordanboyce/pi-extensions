@@ -76,7 +76,7 @@ Patterns that don't compile are rejected when the config loads.
 
 | Command | Does |
 |---|---|
-| `/env` | Active profile, how it was chosen, and the variables set: secrets as a `…1234` fingerprint, plain settings (base URLs, regions) in full |
+| `/env` | Active profile, how it was chosen, and the variables set: secrets as a `…1234` fingerprint, plain settings (base URLs, regions) in full; also says whether the leak guard is on |
 | `/env list` | All profiles (`*` marks the active one) |
 | `/env use <name>` | Switch for the rest of this session |
 | `/env off` | Restore the original environment |
@@ -91,9 +91,18 @@ Patterns that don't compile are rejected when the config loads.
   `env`/`printenv` or a leaked config dump doesn't put them in the model's context. Both the text
   content and a tool's `structuredContent` (JSON results) are redacted. Set `"redact": false` at
   the top level to disable.
+- **Leak guard.** Redaction stops the model *reading* a secret; the leak guard stops it *writing
+  one into your repo*. While a profile is active, a `write`, `edit`, `bash` or `powershell` call
+  whose content contains the literal value of an active secret is blocked before it runs: the
+  model is told which variable and which field, and to leave the value to you. A `.env` file the
+  agent writes is one `git add -A` away from a pushed credential, which is why this is on by
+  default for every profile, guarded or not. Values under 8 characters are ignored (they match
+  ordinary prose), and `${VAR}` references pass. Set `"leakGuard": false` at the top level to
+  disable; `/env` shows whether it is on and how many secrets it tracks.
 - **Not hidden from commands the agent runs.** Variables live in the pi process, so child
   processes (bash tool, test runs) inherit them. That's intended, but it means the agent can use
-  the keys; redaction only stops it *reading* them.
+  the keys; redaction only stops it *reading* them, and the leak guard only catches the value
+  copied verbatim (a command that prints `$KEY` into a file is not literal in the call text).
 - `.gitignore` in this repo excludes `env-profiles.json`, so a real config can't be committed by accident.
 
 ## Caveats

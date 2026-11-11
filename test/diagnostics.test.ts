@@ -7,12 +7,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import {
+	classifyExec,
 	Coalescer,
 	countText,
 	DEFAULTS,
 	displayPath,
 	filterToFile,
 	findUp,
+	formatBytes,
 	parseOutput,
 	pathKey,
 	placeholdersIn,
@@ -272,6 +274,11 @@ describe("validateConfig", () => {
 		bad({ checkers: { ".x": { command: "x", fallback: "y" } } }, /needs a "marker"/);
 		bad({ checkers: { ".x": [] } }, /empty/);
 		bad({ checkers: { ".x": { command: "x", filter: "no" } } }, /"filter"/);
+		bad({ maxBufferBytes: 1024 }, /at least 4096/);
+	});
+	it("takes an output cap and defaults it so a checker cannot flood pi", () => {
+		assert.equal(validateConfig({}).config!.maxBufferBytes, DEFAULTS.maxBufferBytes);
+		assert.equal(validateConfig({ maxBufferBytes: "1048576" }).config!.maxBufferBytes, 1048576);
 	});
 	it("accepts the tracked example file", () => {
 		const raw = JSON.parse(readFileSync(join(REPO, "extensions", "diagnostics", "diagnostics.example.json"), "utf8"));
@@ -279,6 +286,23 @@ describe("validateConfig", () => {
 		assert.equal(r.error, undefined);
 		assert.equal(r.config!.checkers[".tsx"], undefined);
 		assert.equal(r.config!.checkers[".rs"]![0]!.timeoutMs, 60000);
+	});
+});
+
+describe("classifyExec", () => {
+	const base = { stdout: "", stderr: "", code: 0, killed: false, truncated: false };
+	it("treats a clean exit as a finished run with both streams", () => {
+		assert.deepEqual(classifyExec({ ...base, stdout: "out", stderr: "err" }, false), { kind: "done", output: "out\nerr", code: 0 });
+	});
+	it("separates a timeout, an output-cap kill and an abort, which pi reports as one killed flag", () => {
+		assert.deepEqual(classifyExec({ ...base, code: 124, killed: true }, false), { kind: "timeout" });
+		assert.deepEqual(classifyExec({ ...base, stdout: "partial", code: 1, killed: true, truncated: true }, false), { kind: "truncated", output: "partial\n" });
+		assert.deepEqual(classifyExec({ ...base, killed: true, truncated: true }, true), { kind: "cancelled" });
+	});
+	it("formats output sizes", () => {
+		assert.equal(formatBytes(500), "500 bytes");
+		assert.equal(formatBytes(4096), "4 KiB");
+		assert.equal(formatBytes(4 << 20), "4 MiB");
 	});
 });
 

@@ -221,7 +221,9 @@ export default async function obsidian(pi: ExtensionAPI) {
 		if (!repoDirs.length) warnings.push(`no git repositories found under ${roots.join(", ")} (set "git.roots" in ${configPath()})`);
 		const repos = await collectGit(repoDirs, day, gitCfg, {
 			git: async (dir, args) => {
-				const r = await pi.exec("git", args, { cwd: dir, timeout: 20_000 });
+				// A day of commits is bounded by the date filters, but a large monorepo still prints a
+				// lot; the cap keeps that inside pi and lets Esc cancel the whole collection.
+				const r = await pi.exec("git", args, { cwd: dir, timeout: 20_000, maxBuffer: 4 << 20, signal: ctx.signal });
 				return { stdout: r.stdout, code: r.code };
 			},
 			canonical: (p) => realpathSync.native(p),

@@ -39,5 +39,6 @@
     { "profile": "personal", "path": "**/personal/**" }
   ],
   "default": "personal",
-  "redact": true
+  "redact": true,
+  "leakGuard": true
 }

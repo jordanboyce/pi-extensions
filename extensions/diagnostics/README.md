@@ -33,8 +33,10 @@ once per session and then skipped silently.
 
 A burst of edits to one project runs one check: calls within `debounceMs` (default 300) share a
 run, and edits that land while a check is running wait for the next one instead of getting a
-stale answer. Each run has a timeout (`timeoutMs`, default 20 s); a timed-out run is reported
-once and appends nothing.
+stale answer. Each run has a timeout (`timeoutMs`, default 20 s) and an output cap
+(`maxBufferBytes`, default 4 MiB). A timed-out run is reported once and appends nothing; a run
+that overflows the cap keeps the findings it produced and says the list stops early, so a
+checker that floods stdout is never mistaken for a crashed one. Esc during a check cancels it.
 
 ## Commands
 
@@ -52,6 +54,7 @@ are merged over the defaults by extension, and `false` removes a default:
   "timeoutMs": 20000,
   "debounceMs": 300,
   "maxLines": 20,
+  "maxBufferBytes": 4194304,
   "checkers": {
     ".rs": { "name": "cargo check", "command": "cargo check --message-format short", "marker": "Cargo.toml", "timeoutMs": 60000 },
     ".py": [

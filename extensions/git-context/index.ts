@@ -20,6 +20,8 @@ import { collectSnapshot, normalizeConfig, renderSnapshot, statusSummary, type G
 
 const STATUS_KEY = "git-context";
 const SECTION = "git_context";
+/** Snapshot commands are line-oriented and small; the cap bounds a huge repo without losing the head. */
+const GIT_MAX_BUFFER = 1 << 20;
 
 function configPath(): string {
 	return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "git-context.json");
@@ -49,8 +51,10 @@ export default function gitContext(pi: ExtensionAPI) {
 
 	function runner(cwd: string): Git {
 		return async (args) => {
-			const r = await pi.exec("git", ["--no-pager", "--no-optional-locks", "-c", "core.quotepath=false", ...args], { cwd, timeout: 8000 });
-			return { stdout: r.stdout, code: r.code };
+			const r = await pi.exec("git", ["--no-pager", "--no-optional-locks", "-c", "core.quotepath=false", ...args], { cwd, timeout: 8000, maxBuffer: GIT_MAX_BUFFER });
+			// A capped run still starts with whole lines, which is all the snapshot parses, so a huge
+			// repository degrades to a shorter summary instead of "no git data here".
+			return { stdout: r.stdout, code: r.truncated ? 0 : r.code };
 		};
 	}
 
@@ -94,6 +98,14 @@ export default function gitContext(pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", (_event, ctx) => {
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
+	});
+
+	// In live mode the footer would otherwise show the state from the last prompt, which is stale as
+	// soon as the agent edits files. Refresh after the run settles; the next prompt regenerates the
+	// injected section from the same snapshot.
+	pi.on("agent_settled", async (_event, ctx) => {
+		if (!enabled || config.mode !== "live") return;
+		await refresh(ctx);
 	});
 
 	pi.registerCommand("git-context", {

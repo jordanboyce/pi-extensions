@@ -17,12 +17,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+	classifyExec,
 	Coalescer,
 	checkersFor,
 	DEFAULTS,
 	type Diagnostic,
 	type DiagnosticsConfig,
 	filterToFile,
+	formatBytes,
 	parseOutput,
 	planCommand,
 	renderBlock,
@@ -101,8 +103,8 @@ export default function diagnostics(pi: ExtensionAPI) {
 
 	/**
 	 * Runs the first applicable checker whose binary exists. Returns undefined when no checker
-	 * applies, the binary is missing, or the run timed out; those are reported once and never
-	 * turn into content the model sees.
+	 * applies, the binary is missing, the run was cancelled or timed out; those are reported once
+	 * and never turn into content the model sees.
 	 */
 	async function check(ctx: ExtensionContext, file: string): Promise<CheckOutcome | undefined> {
 		const platform = process.platform;
@@ -127,27 +129,34 @@ export default function diagnostics(pi: ExtensionAPI) {
 			const args = [...resolved.args, ...plan.argv.slice(1)];
 			const timeout = plan.timeoutMs ?? config.timeoutMs;
 			const key = [plan.root, resolved.command, ...args].join("\u0000");
-			const result = await coalescer.run(key, () => pi.exec(resolved.command, args, { cwd: plan.root, timeout }));
-			if (result.killed) {
+			// maxBuffer keeps a pathological run from buffering hundreds of MiB inside pi, and makes
+			// the overflow visible as `truncated` instead of as a checker that "failed".
+			const result = await coalescer.run(key, () => pi.exec(resolved.command, args, { cwd: plan.root, timeout, maxBuffer: config.maxBufferBytes }));
+			const run = classifyExec(result, ctx.signal?.aborted ?? false);
+			if (run.kind === "cancelled") return undefined;
+			if (run.kind === "timeout") {
 				notifyOnce(ctx, `timeout:${plan.name}`, `${plan.name} took longer than ${Math.round(timeout / 1000)} s and was stopped; raise "timeoutMs" in ${configPath()} if the project is large.`);
 				return undefined;
 			}
-			const all = parseOutput(`${result.stdout}\n${result.stderr}`, plan.format, { root: plan.root, platform });
+			const all = parseOutput(run.output, plan.format, { root: plan.root, platform });
 			let diags = plan.filter ? filterToFile(all, file, platform) : all;
-			if (!all.length && result.code !== 0) {
+			if (run.kind === "truncated") {
+				// Partial output is still worth showing; just say it stops early.
+				diags = [
+					{
+						severity: "warning",
+						message: `${plan.name} printed more than ${formatBytes(config.maxBufferBytes)} and was stopped; findings after that point are missing (raise "maxBufferBytes" in ${configPath()}).`,
+					},
+					...diags,
+				];
+			} else if (!all.length && run.code !== 0) {
 				// The checker itself failed (bad config, crash): say so in one line rather than hiding it.
-				const first = `${result.stderr}\n${result.stdout}`.split(/\r?\n/).find((l) => l.trim()) ?? `exit code ${result.code}`;
-				diags = [{ severity: "error", message: `${plan.name} failed: ${first.trim()}` }];
+				const first = run.output.split("\n").map((l: string) => l.trim()).find((l: string) => l) ?? `exit code ${run.code}`;
+				diags = [{ severity: "error", message: `${plan.name} failed: ${first}` }];
 			}
 			return { name: plan.name, diagnostics: diags };
 		}
 		return undefined;
-	}
-
-	function targetOf(input: Record<string, unknown>, ctx: ExtensionContext): string | undefined {
-		const p = input.path;
-		if (typeof p !== "string" || !p.trim()) return undefined;
-		return resolveTarget(p, ctx.cwd, homedir(), process.platform);
 	}
 
 	// -- lifecycle ----------------------------------------------------------
@@ -172,8 +181,9 @@ export default function diagnostics(pi: ExtensionAPI) {
 	pi.on("tool_result", async (event, ctx) => {
 		if (!enabled || event.isError) return;
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
-		const file = targetOf(event.input, ctx);
-		if (!file) return;
+		const p = event.input.path;
+		if (typeof p !== "string" || !p.trim()) return;
+		const file = resolveTarget(p, ctx.cwd, homedir(), process.platform);
 		let outcome: CheckOutcome | undefined;
 		try {
 			outcome = await check(ctx, file);

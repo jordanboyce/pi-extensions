@@ -3,6 +3,7 @@
   "timeoutMs": 20000,
   "debounceMs": 300,
   "maxLines": 20,
+  "maxBufferBytes": 4194304,
   "checkers": {
     ".ts": {
       "name": "tsc",

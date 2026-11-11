@@ -89,7 +89,7 @@ export default async function notesSync(pi: ExtensionAPI) {
 
 	async function git(cwd: string, args: string[]): Promise<string | undefined> {
 		try {
-			const r = await pi.exec("git", args, { cwd, timeout: 5000 });
+			const r = await pi.exec("git", args, { cwd, timeout: 5000, maxBuffer: 1 << 20 });
 			return r.code === 0 ? r.stdout.trim() || undefined : undefined;
 		} catch {
 			return undefined;

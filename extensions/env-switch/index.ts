@@ -15,6 +15,7 @@ import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	EnvApplier,
+	findSecretLeak,
 	fingerprint,
 	guardMatch,
 	normalizeRemoteUrl,
@@ -36,6 +37,10 @@ import {
 } from "./profiles.ts";
 
 const STATUS_KEY = "env-switch";
+/** git plumbing answers are small; a cap keeps a pathological repo from buffering inside pi. */
+const GIT_MAX_BUFFER = 1 << 20;
+/** A `!command` value is meant to print one credential; anything near this size is a mistake. */
+const COMMAND_MAX_BUFFER = 64 << 10;
 
 function agentDir(): string {
 	return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
@@ -70,7 +75,7 @@ export default function envSwitch(pi: ExtensionAPI) {
 
 	async function git(cwd: string, args: string[]): Promise<string | undefined> {
 		try {
-			const r = await pi.exec("git", args, { cwd, timeout: 5000 });
+			const r = await pi.exec("git", args, { cwd, timeout: 5000, maxBuffer: GIT_MAX_BUFFER });
 			return r.code === 0 ? r.stdout.trim() : undefined;
 		} catch {
 			return undefined;
@@ -98,7 +103,8 @@ export default function envSwitch(pi: ExtensionAPI) {
 			readFile: (p) => readFile(p, "utf8"),
 			runCommand: async (line) => {
 				const win = process.platform === "win32";
-				const r = await pi.exec(win ? "cmd.exe" : "sh", win ? ["/d", "/s", "/c", line] : ["-c", line], { timeout: 15000 });
+				const r = await pi.exec(win ? "cmd.exe" : "sh", win ? ["/d", "/s", "/c", line] : ["-c", line], { timeout: 15000, maxBuffer: COMMAND_MAX_BUFFER });
+				if (r.truncated) throw new Error(`command printed more than ${COMMAND_MAX_BUFFER / 1024} KiB; that is not a single credential`);
 				if (r.code !== 0) throw new Error(`command exited ${r.code}`);
 				return r.stdout;
 			},
@@ -173,7 +179,9 @@ export default function envSwitch(pi: ExtensionAPI) {
 		}
 
 		applier.apply(resolved.values, resolved.profile.unset);
-		current = { selection, resolved, secrets: config.redact === false ? {} : secretsOf(resolved) };
+		// Secrets are tracked even with `"redact": false`: redaction and the leak guard are separate
+		// switches, and the guard is the one that keeps a value out of a file.
+		current = { selection, resolved, secrets: secretsOf(resolved) };
 
 		if (ctx.hasUI) {
 			ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg(resolved.profile.warn ? "warning" : "dim", `env:${resolved.name}`));
@@ -221,6 +229,7 @@ export default function envSwitch(pi: ExtensionAPI) {
 	// Pi drops `structuredContent` when a handler replaces `content` alone, so both are
 	// redacted and returned together.
 	pi.on("tool_result", (event) => {
+		if (config?.redact === false) return;
 		const secrets = current?.secrets;
 		if (!secrets || Object.keys(secrets).length === 0) return;
 		let changed = false;
@@ -241,6 +250,24 @@ export default function envSwitch(pi: ExtensionAPI) {
 	// issued by the agent are blocked before they run. Commands the user types with `!` are not
 	// affected; the guard exists to stop the agent, not the person.
 	pi.on("tool_call", (event, ctx) => {
+		// Leak guard first: it applies to every profile, guarded or not. The active secrets are known
+		// here, so a call that copies one into a file (or a shell line) is refused before it lands —
+		// a `.env` written by the agent is one `git add -A` away from a pushed credential.
+		if (config?.leakGuard !== false) {
+			const leak = findSecretLeak(event.toolName, event.input, current?.secrets ?? {});
+			if (leak) {
+				const name = current!.resolved.name;
+				ctx.ui.notify(`env-switch: blocked a ${event.toolName} call that would write the value of ${leak.name} (profile "${name}") into ${leak.field}.`, "warning");
+				return {
+					block: true,
+					reason:
+						`env-switch: ${leak.field} of this ${event.toolName} call contains the value of ${leak.name}, which is active from profile "${name}". ` +
+						`Secrets stay in the environment: ask the user to put this value in place themselves, and write a reference such as $${leak.name} or an empty placeholder instead. ` +
+						`Set "leakGuard": false in ${configPath()} to turn this off.`,
+				};
+			}
+		}
+
 		const profile = current?.resolved.profile;
 		if (!profile?.guard?.length) return;
 		if (event.toolName !== "bash" && event.toolName !== "powershell") return;
@@ -276,6 +303,7 @@ export default function envSwitch(pi: ExtensionAPI) {
 		];
 		if (resolved.profile.unset?.length) lines.push(`Unset: ${resolved.profile.unset.join(", ")}`);
 		if (resolved.profile.guard?.length) lines.push(`Guarded commands: ${resolved.profile.guard.map((g) => `/${g}/`).join(", ")}`);
+		lines.push(`Leak guard: ${config?.leakGuard === false ? "off" : `on (${Object.keys(secrets).length} tracked secret${Object.keys(secrets).length === 1 ? "" : "s"})`}`);
 		if (resolved.errors.length) lines.push("Unresolved:", ...resolved.errors.map((e) => `  ${e}`));
 		return lines.join("\n");
 	}

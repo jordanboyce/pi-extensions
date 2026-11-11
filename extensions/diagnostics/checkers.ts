@@ -35,6 +35,8 @@ export interface DiagnosticsConfig {
 	timeoutMs: number;
 	debounceMs: number;
 	maxLines: number;
+	/** Combined stdout+stderr byte cap per checker run. Past it pi stops the command and we report the list as incomplete. */
+	maxBufferBytes: number;
 	/** Lower-case extension with dot -> ordered candidates; the first whose binary exists runs. */
 	checkers: Record<string, Checker[]>;
 }
@@ -65,6 +67,7 @@ export const DEFAULTS: Readonly<DiagnosticsConfig> = {
 	timeoutMs: 20_000,
 	debounceMs: 300,
 	maxLines: 20,
+	maxBufferBytes: 4 << 20,
 	checkers: DEFAULT_CHECKERS,
 };
 
@@ -413,9 +416,41 @@ export function renderBlock(name: string, diags: Diagnostic[], opts: { cwd: stri
 	return lines.join("\n");
 }
 
-/** Footer text, e.g. `diag: tsc 2 errors` or `diag: tsc ok`. */
+/**
+ * Footer text, e.g. `diag: tsc 2 errors` or `diag: tsc ok`. */
 export function statusText(name: string, counts: Counts): string {
 	return counts.errors || counts.warnings ? `diag: ${name} ${countText(counts)}` : `diag: ${name} ok`;
+}
+
+// -- process results --------------------------------------------------------------
+
+export type ExecOutcome =
+	| { kind: "done"; output: string; code: number }
+	| { kind: "truncated"; output: string }
+	| { kind: "timeout" }
+	| { kind: "cancelled" };
+
+/**
+ * What a finished `pi.exec()` run means for a checker. Pi reports an abort, a timeout and an
+ * output-cap kill all as `killed` (pi 1.5+), so the caller's signal and `truncated` are what tell
+ * them apart; reading every `killed` as a timeout would blame a slow checker for a flood of
+ * output, and would report a user's Esc as a timeout.
+ */
+export function classifyExec(
+	result: { stdout: string; stderr: string; code: number; killed: boolean; truncated: boolean },
+	aborted: boolean,
+): ExecOutcome {
+	if (aborted) return { kind: "cancelled" };
+	const output = `${result.stdout}\n${result.stderr}`;
+	if (result.truncated) return { kind: "truncated", output };
+	if (result.killed) return { kind: "timeout" };
+	return { kind: "done", output, code: result.code };
+}
+
+export function formatBytes(n: number): string {
+	if (n >= 1 << 20) return `${Math.round(n / (1 << 20))} MiB`;
+	if (n >= 1 << 10) return `${Math.round(n / (1 << 10))} KiB`;
+	return `${n} bytes`;
 }
 
 // -- config ----------------------------------------------------------------------
@@ -475,7 +510,7 @@ function validateChecker(raw: unknown, where: string): { checker?: Checker; erro
 	return { checker };
 }
 
-const CONFIG_KEYS = new Set(["enabled", "timeoutMs", "debounceMs", "maxLines", "checkers"]);
+const CONFIG_KEYS = new Set(["enabled", "timeoutMs", "debounceMs", "maxLines", "maxBufferBytes", "checkers"]);
 
 /**
  * Coerces a parsed config file into a full config (user checkers merged over the defaults;
@@ -485,12 +520,14 @@ export function validateConfig(raw: unknown): { config?: DiagnosticsConfig; erro
 	if (!isRecord(raw)) return { error: "config must be a JSON object" };
 	for (const k of Object.keys(raw)) if (!CONFIG_KEYS.has(k)) return { error: `unknown key "${k}"` };
 	if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") return { error: `"enabled" must be true or false` };
-	const nums: Partial<Record<"timeoutMs" | "debounceMs" | "maxLines", number>> = {};
-	for (const k of ["timeoutMs", "debounceMs", "maxLines"] as const) {
+	const nums: Partial<Record<"timeoutMs" | "debounceMs" | "maxLines" | "maxBufferBytes", number>> = {};
+	for (const k of ["timeoutMs", "debounceMs", "maxLines", "maxBufferBytes"] as const) {
 		const r = numberField(raw[k], `"${k}"`);
 		if (r.error) return { error: r.error };
 		if (r.value !== undefined) nums[k] = r.value;
 	}
+	// A cap smaller than this cuts every checker off mid-line, which is worse than no cap at all.
+	if (nums.maxBufferBytes !== undefined && nums.maxBufferBytes < 4096) return { error: `"maxBufferBytes" must be at least 4096` };
 	const checkers: Record<string, Checker[]> = { ...DEFAULT_CHECKERS };
 	if (raw.checkers !== undefined) {
 		if (!isRecord(raw.checkers)) return { error: `"checkers" must be an object keyed by file extension` };
@@ -518,6 +555,7 @@ export function validateConfig(raw: unknown): { config?: DiagnosticsConfig; erro
 			timeoutMs: nums.timeoutMs ?? DEFAULTS.timeoutMs,
 			debounceMs: nums.debounceMs ?? DEFAULTS.debounceMs,
 			maxLines: nums.maxLines ?? DEFAULTS.maxLines,
+			maxBufferBytes: nums.maxBufferBytes ?? DEFAULTS.maxBufferBytes,
 			checkers,
 		},
 	};
