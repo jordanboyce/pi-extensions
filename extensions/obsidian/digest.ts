@@ -364,6 +364,15 @@ export function clean(s: string, max = 200): string {
 	return t.length > max ? `${t.slice(0, max - 3)}...` : t;
 }
 
+/**
+ * `git log` output that was cut off (pi's `maxBuffer`), reduced to the records that arrived whole.
+ * The last record of a cut-off run can end anywhere, including before its shortstat line.
+ */
+export function wholeGitLogRecords(out: string): string {
+	const last = out.lastIndexOf(RECORD);
+	return last > 0 ? out.slice(0, last) : "";
+}
+
 export function parseGitLog(out: string): Commit[] {
 	const commits: Commit[] = [];
 	for (const record of out.split(RECORD)) {

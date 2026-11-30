@@ -10,19 +10,24 @@
  */
 
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+	changedValues,
 	EnvApplier,
 	findSecretLeak,
 	fingerprint,
+	flagFromArgv,
+	FORCED_SOURCES,
 	guardMatch,
+	hasDynamicValues,
+	MEMORY_ENTRY,
 	normalizeRemoteUrl,
 	parsePin,
 	PROVIDER_ENV,
 	redactJson,
 	redactText,
+	rememberedProfile,
 	repoNameFromRemote,
 	resolveProfile,
 	SECRET_NAME,
@@ -30,6 +35,7 @@ import {
 	selectProfile,
 	validateConfig,
 	type EnvSwitchConfig,
+	type ProfileMemory,
 	type RepoIdentity,
 	type ResolvedProfile,
 	type ResolveDeps,
@@ -41,13 +47,12 @@ const STATUS_KEY = "env-switch";
 const GIT_MAX_BUFFER = 1 << 20;
 /** A `!command` value is meant to print one credential; anything near this size is a mistake. */
 const COMMAND_MAX_BUFFER = 64 << 10;
+/** After a 401, dynamic profile values are read again at most this often. */
+const RERESOLVE_INTERVAL_MS = 30_000;
 
-function agentDir(): string {
-	return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-}
-
+/** Read through pi on every use: `--agent-dir` (pi 1.7) and `PI_CODING_AGENT_DIR` both move it, and pi expands `~`. */
 function configPath(): string {
-	return process.env.PI_ENV_PROFILES_FILE || join(agentDir(), "env-profiles.json");
+	return process.env.PI_ENV_PROFILES_FILE || join(getAgentDir(), "env-profiles.json");
 }
 
 async function readJson(path: string): Promise<unknown | undefined> {
@@ -59,12 +64,17 @@ async function readJson(path: string): Promise<unknown | undefined> {
 	}
 }
 
-export default function envSwitch(pi: ExtensionAPI) {
+export default async function envSwitch(pi: ExtensionAPI) {
 	const applier = new EnvApplier(process.env);
 	let current: { selection: Selection; resolved: ResolvedProfile; secrets: Record<string, string> } | undefined;
 	let config: EnvSwitchConfig | undefined;
 	let repo: RepoIdentity | undefined;
 	let warnedShadow = false;
+	/** The forced profile recorded in the session so far; `null` once it is known that none is. */
+	let remembered: { profile: string; source?: string } | null = null;
+	let lastReresolve = 0;
+	/** The profile applied while the extension loaded, until the first `session_start` takes it over. */
+	let early: ResolvedProfile | undefined;
 
 	pi.registerFlag("env-profile", {
 		description: "pi-env-switch: force a profile by name for this run",
@@ -127,7 +137,12 @@ export default function envSwitch(pi: ExtensionAPI) {
 		}
 	}
 
-	async function activate(ctx: ExtensionContext, manual?: string): Promise<void> {
+	/**
+	 * `manual` is a profile from `/env use`. `fromSession` lets the profile this session was forced
+	 * to earlier take part in the selection; `/env reload` leaves it out, which is how a session
+	 * goes back to automatic selection.
+	 */
+	async function activate(ctx: ExtensionContext, manual?: string, fromSession = false): Promise<void> {
 		// Validate before touching anything, so a typo in `/env use` or a broken config keeps the working profile.
 		const loaded = await loadConfig();
 		if (loaded.error) {
@@ -140,6 +155,8 @@ export default function envSwitch(pi: ExtensionAPI) {
 			return;
 		}
 		config = loaded.config;
+		const reuse = early;
+		early = undefined;
 
 		applier.restore();
 		const baseEnv = { ...process.env };
@@ -149,6 +166,10 @@ export default function envSwitch(pi: ExtensionAPI) {
 		repo = await identify(ctx.cwd);
 		const flag = pi.getFlag("env-profile");
 		const pinned = parsePin((await readFile(join(repo.root, ".pi", "env-profile"), "utf8").catch(() => "")) ?? "");
+		const session = fromSession ? remembered?.profile : undefined;
+		if (session && config && !config.profiles[session]) {
+			ctx.ui.notify(`env-switch: this session used profile "${session}", which is no longer in ${configPath()}; selecting by the usual rules.`, "warning");
+		}
 
 		let selection: Selection | undefined;
 		if (manual) {
@@ -159,6 +180,7 @@ export default function envSwitch(pi: ExtensionAPI) {
 				repo,
 				flag: typeof flag === "string" && flag ? flag : undefined,
 				envVar: process.env.PI_ENV_PROFILE || undefined,
+				session,
 				pinned,
 			});
 		} else if (pinned || (typeof flag === "string" && flag)) {
@@ -171,11 +193,17 @@ export default function envSwitch(pi: ExtensionAPI) {
 		}
 
 		let resolved: ResolvedProfile;
-		try {
-			resolved = await resolveProfile(selection.name, config, deps(baseEnv));
-		} catch (e) {
-			ctx.ui.notify(`env-switch: ${(e as Error).message}`, "error");
-			return;
+		if (!manual && reuse && reuse.name === selection.name) {
+			// Resolved moments ago while the extension loaded: a `!command` (a password manager, a token
+			// CLI) must not run twice per start.
+			resolved = reuse;
+		} else {
+			try {
+				resolved = await resolveProfile(selection.name, config, deps(baseEnv));
+			} catch (e) {
+				ctx.ui.notify(`env-switch: ${(e as Error).message}`, "error");
+				return;
+			}
 		}
 
 		applier.apply(resolved.values, resolved.profile.unset);
@@ -189,15 +217,33 @@ export default function envSwitch(pi: ExtensionAPI) {
 		if (resolved.errors.length) {
 			ctx.ui.notify(`env-switch: ${resolved.name}: could not resolve\n  ${resolved.errors.join("\n  ")}`, "warning");
 		}
+		if (selection.source === "session") {
+			const how = remembered?.source === "flag" ? "--env-profile" : remembered?.source === "env" ? "PI_ENV_PROFILE" : "/env use";
+			ctx.ui.notify(`env-switch: profile "${resolved.name}" restored from this session (it was chosen with ${how}). /env reload goes back to automatic selection.`, "info");
+		}
 		if (resolved.profile.warn) ctx.ui.notify(`env-switch: ${resolved.name}: ${resolved.profile.warn}`, "warning");
 		await warnIfShadowed(ctx, resolved);
+	}
+
+	/**
+	 * Records the forced profile in the session, so a later resume gets the same keys. Written with
+	 * the next prompt rather than at once: an entry appended to a session that never gets a message
+	 * would only create empty session files.
+	 */
+	function remember(): void {
+		const source = current?.selection.source;
+		const forced = current && source && FORCED_SOURCES.includes(source) ? current.resolved.name : null;
+		if (forced === (remembered?.profile ?? null)) return;
+		const data: ProfileMemory = forced ? { profile: forced, source: source === "session" ? remembered?.source : source } : { profile: null };
+		pi.appendEntry(MEMORY_ENTRY, data);
+		remembered = forced ? { profile: forced, source: data.source } : null;
 	}
 
 	/** auth.json credentials may outrank environment variables; flag that instead of silently using the wrong key. */
 	async function warnIfShadowed(ctx: ExtensionContext, resolved: ResolvedProfile): Promise<void> {
 		if (warnedShadow) return;
 		try {
-			const auth = (await readJson(join(agentDir(), "auth.json"))) as Record<string, unknown> | undefined;
+			const auth = (await readJson(join(getAgentDir(), "auth.json"))) as Record<string, unknown> | undefined;
 			if (!auth) return;
 			const shadowed = Object.keys(resolved.values)
 				.map((k) => PROVIDER_ENV[k])
@@ -218,7 +264,47 @@ export default function envSwitch(pi: ExtensionAPI) {
 	// -- lifecycle ----------------------------------------------------------
 
 	pi.on("session_start", async (_event, ctx) => {
-		await activate(ctx);
+		try {
+			remembered = rememberedProfile(ctx.sessionManager.getBranch()) ?? null;
+		} catch {
+			remembered = null; // a runtime without a readable session: select as if it were new
+		}
+		await activate(ctx, undefined, true);
+	});
+
+	pi.on("before_agent_start", () => {
+		try {
+			remember();
+		} catch {
+			/* memory is a convenience; a session that cannot take the entry still runs */
+		}
+	});
+
+	// Keys that rotate: a profile value from a `!command` or a `file:` is read once, when the profile
+	// activates, so a key replaced during a long session keeps being sent until the provider answers
+	// 401. Pi reports error responses here since 1.6.1; that is the moment to read the value again.
+	pi.on("after_provider_response", async (event, ctx) => {
+		if (event.status !== 401 && event.status !== 403) return;
+		if (!current || !config || !hasDynamicValues(current.resolved.profile)) return;
+		const now = Date.now();
+		if (now - lastReresolve < RERESOLVE_INTERVAL_MS) return; // a retry loop answers 401 many times
+		lastReresolve = now;
+		const { selection, resolved: before } = current;
+		let after: ResolvedProfile;
+		try {
+			after = await resolveProfile(before.name, config, deps(applier.baseEnv()));
+		} catch {
+			return;
+		}
+		if (current?.resolved !== before) return; // the profile was switched while the values were read
+		const changed = changedValues(before.values, after.values);
+		if (!changed.length) return;
+		applier.restore();
+		applier.apply(after.values, after.profile.unset);
+		current = { selection, resolved: after, secrets: secretsOf(after) };
+		// Other extensions that would tell the user to replace this key (gateways) can stay quiet.
+		pi.events.emit("env-switch:changed", { profile: after.name, names: changed });
+		ctx.ui.notify(`env-switch: ${after.name}: ${changed.join(", ")} changed since the profile was activated; the new value${changed.length === 1 ? " is" : "s are"} in place after an HTTP ${event.status}. Send the prompt again.`, "info");
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
@@ -246,18 +332,33 @@ export default function envSwitch(pi: ExtensionAPI) {
 		return structuredContent === undefined ? { content } : { content, structuredContent };
 	});
 
+	/**
+	 * What a tool declares about itself. Built-in file and shell tools are handled by name; for
+	 * everything else (extension tools, MCP tools, codemode) the annotations decide whether a call
+	 * can carry a value out of the session.
+	 */
+	function toolHints(toolName: string): { readOnlyHint?: boolean; openWorldHint?: boolean } | undefined {
+		try {
+			return pi.getAllTools().find((t) => t.name === toolName)?.annotations;
+		} catch {
+			return undefined;
+		}
+	}
+
 	// Guarded commands: while a profile with `guard` patterns is active, matching shell commands
 	// issued by the agent are blocked before they run. Commands the user types with `!` are not
 	// affected; the guard exists to stop the agent, not the person.
 	pi.on("tool_call", (event, ctx) => {
 		// Leak guard first: it applies to every profile, guarded or not. The active secrets are known
-		// here, so a call that copies one into a file (or a shell line) is refused before it lands —
-		// a `.env` written by the agent is one `git add -A` away from a pushed credential.
-		if (config?.leakGuard !== false) {
-			const leak = findSecretLeak(event.toolName, event.input, current?.secrets ?? {});
+		// here, so a call that copies one into a file, a shell line or a tool that writes or reaches
+		// outside is refused before it lands — a `.env` written by the agent is one `git add -A` away
+		// from a pushed credential. Calls a codemode script makes arrive here like any other.
+		const secrets = current?.secrets;
+		if (config?.leakGuard !== false && secrets && Object.keys(secrets).length) {
+			const leak = findSecretLeak(event.toolName, event.input, secrets, toolHints(event.toolName));
 			if (leak) {
 				const name = current!.resolved.name;
-				ctx.ui.notify(`env-switch: blocked a ${event.toolName} call that would write the value of ${leak.name} (profile "${name}") into ${leak.field}.`, "warning");
+				ctx.ui.notify(`env-switch: blocked a ${event.toolName} call that carries the value of ${leak.name} (profile "${name}") in ${leak.field}.`, "warning");
 				return {
 					block: true,
 					reason:
@@ -349,6 +450,7 @@ export default function envSwitch(pi: ExtensionAPI) {
 					ctx.ui.notify("Environment restored; no profile active.", "info");
 					return;
 				case "reload":
+					// Re-selects by flag, variable, pin and rules; a profile restored from the session is dropped.
 					await activate(ctx);
 					ctx.ui.notify(describe(), "info");
 					return;
@@ -357,4 +459,35 @@ export default function envSwitch(pi: ExtensionAPI) {
 			}
 		},
 	});
+
+	// -- early activation -----------------------------------------------------
+
+	// Pi picks its model (the default, `--model`, or the one a resumed session used) after the
+	// extensions have loaded and before `session_start`. A provider whose key this profile supplies
+	// (`"apiKey": "$WORK_KEY"` in models.json or a gateway) has no key at that moment, so pi would
+	// drop it and fall back to another provider without saying much. Applying the profile here, while
+	// pi waits for this factory, puts the keys in place first. `session_start` then runs the full
+	// selection (it knows the session and can report problems) and reuses these values.
+	try {
+		const loaded = await loadConfig();
+		if (loaded.config) {
+			const cwd = process.cwd();
+			const here = await identify(cwd);
+			const selection = selectProfile({
+				config: loaded.config,
+				repo: here,
+				// Extension flags are not readable until the session starts; the command line is.
+				flag: flagFromArgv(process.argv, "env-profile"),
+				envVar: process.env.PI_ENV_PROFILE || undefined,
+				pinned: parsePin(await readFile(join(here.root, ".pi", "env-profile"), "utf8").catch(() => "")),
+			});
+			if (selection) {
+				const resolved = await resolveProfile(selection.name, loaded.config, deps({ ...process.env }));
+				applier.apply(resolved.values, resolved.profile.unset);
+				early = resolved;
+			}
+		}
+	} catch {
+		// Nothing can be shown this early; `session_start` runs the same steps and reports what failed.
+	}
 }

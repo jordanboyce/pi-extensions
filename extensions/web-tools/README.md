@@ -26,8 +26,9 @@ Limits:
 - Only `http:` and `https:`. URLs with embedded credentials are refused.
 - Loopback, private-network (RFC 1918, CGNAT), link-local (including cloud metadata
   `169.254.169.254`), `localhost`/`*.localhost`/`*.local`/`*.internal` names, and host names that
-  **resolve** to any of those are refused unless `fetch.allowPrivate` is `true`. Every redirect hop
-  is checked again, so a public page cannot bounce the agent into your LAN.
+  **resolve** to any of those are refused unless `fetch.allowPrivate` is `true` or the host is
+  named in `fetch.privateHosts`. Every redirect hop is checked again, so a public page cannot
+  bounce the agent into your LAN.
 - At most 5 redirects; the response body stops downloading at `fetch.maxBytes` (2 MiB default);
   the request is aborted after `fetch.timeoutMs` (20 s default).
 - Output is cut at `maxChars` (the parameter, capped by `fetch.maxChars`, 40 000 default). When
@@ -48,6 +49,16 @@ The key is read from the environment at call time, never from the config file, a
 a header or JSON body (never in the URL, so it does not end up in logs). With the variable unset
 the tool fails with a message naming the variable and provider. HTTP 401/403 and 429 responses get
 hints as well. `count` is clamped to 1–20.
+
+### For scripts and permission extensions
+
+Both tools declare an output schema, so a [codemode](https://pi.dev) script that calls
+`tools.web_search()` or `tools.web_fetch()` gets data instead of the formatted text:
+`{ provider, query, results: [{ title, url, snippet }] }` and
+`{ url, finalUrl, status, contentType, kind, title?, redirects, text, chars, truncated, fullTextPath? }`.
+A script can search, fetch the top results in parallel and hand the model only the passages that
+matter. Both are annotated read-only and open-world, which is what a permission extension reads
+to decide whether a call needs confirming.
 
 ### Prompt guidance
 
@@ -86,6 +97,7 @@ Optionally copy `web-tools.example.json` to `~/.pi/agent/web-tools.json`
 | `fetch.maxBytes` | Stop downloading a body after this many bytes. Default 2 MiB. |
 | `fetch.maxChars` | Default and ceiling for the `maxChars` parameter. Default 40000. |
 | `fetch.allowPrivate` | Allow loopback/private/link-local targets (local dev servers). Default `false`. |
+| `fetch.privateHosts` | Host globs that may resolve to private addresses while `allowPrivate` stays off, e.g. `["*.corp.example.com"]` for an internal wiki or Git server. |
 | `fetch.allow` | Host globs. When non-empty, only matching hosts may be fetched. |
 | `fetch.deny` | Host globs that may never be fetched. Checked before `allow`. |
 | `fetch.userAgent` | `User-Agent` header. |
@@ -99,6 +111,25 @@ without port. `*.example.com` does **not** match `example.com` itself; list both
 
 `PI_WEB_TOOLS_CONFIG` overrides the config path. A config that fails validation makes both tools
 fail with the file name and the offending key until it is fixed.
+
+## Behind a proxy
+
+Pi routes `fetch` through `HTTPS_PROXY` / `HTTP_PROXY` and honours `NO_PROXY` (its `httpProxy`
+setting sets the same variables), and both tools use that client, so they work on a network that
+only reaches the web through a proxy.
+
+- On such a network this machine often cannot resolve public host names at all; the proxy does.
+  When a URL leaves through the proxy, `web_fetch` therefore skips its own DNS lookup. Literal
+  private addresses and local names are still refused, and a host listed in `NO_PROXY` connects
+  directly, so it is still resolved and checked.
+- Internal sites resolve to private addresses and are refused by default. Name them in
+  `fetch.privateHosts` rather than turning `allowPrivate` on, which would also open `localhost`
+  and the metadata addresses to the model.
+- The search providers are public APIs. If your network does not allow them, `web_search` fails
+  with the provider's or the proxy's error; `search.endpoint` can point at a relay that speaks the
+  same API.
+- A proxy that inspects TLS needs its CA trusted by Node: start pi with `NODE_EXTRA_CA_CERTS`
+  pointing at the CA bundle.
 
 ## Notes
 

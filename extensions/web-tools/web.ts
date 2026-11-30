@@ -22,6 +22,12 @@ export interface FetchConfig {
 	maxChars?: number;
 	/** Allow loopback, private-network and link-local targets. Default false. */
 	allowPrivate?: boolean;
+	/**
+	 * Host globs that may resolve to private addresses while `allowPrivate` stays false: the internal
+	 * wiki or Git server of a company network, without also opening localhost and the metadata
+	 * addresses to the model.
+	 */
+	privateHosts?: string[];
 	/** Host globs; when non-empty only matching hosts may be fetched. */
 	allow?: string[];
 	/** Host globs that may never be fetched. Checked before `allow`. */
@@ -46,11 +52,12 @@ export interface WebToolsConfig {
 	search?: SearchConfig;
 }
 
-export const FETCH_DEFAULTS: Required<Omit<FetchConfig, "allow" | "deny">> & { allow: string[]; deny: string[] } = {
+export const FETCH_DEFAULTS: Required<Omit<FetchConfig, "allow" | "deny" | "privateHosts">> & { allow: string[]; deny: string[]; privateHosts: string[] } = {
 	timeoutMs: 20_000,
 	maxBytes: 2 * 1024 * 1024,
 	maxChars: 40_000,
 	allowPrivate: false,
+	privateHosts: [],
 	allow: [],
 	deny: [],
 	userAgent: "pi-web-tools/0.1 (+https://pi.dev)",
@@ -102,7 +109,7 @@ export function validateConfig(raw: unknown): { config?: WebToolsConfig; error?:
 			if (v !== undefined && (!Number.isInteger(v) || (v as number) < min)) return { error: `fetch.${key} must be an integer >= ${min}` };
 		}
 		if (f.allowPrivate !== undefined && typeof f.allowPrivate !== "boolean") return { error: "fetch.allowPrivate must be true or false" };
-		for (const key of ["allow", "deny"] as const) {
+		for (const key of ["allow", "deny", "privateHosts"] as const) {
 			if (f[key] !== undefined && !isStringArray(f[key])) return { error: `fetch.${key} must be an array of host globs` };
 		}
 		if (f.userAgent !== undefined && (typeof f.userAgent !== "string" || !f.userAgent)) return { error: "fetch.userAgent must be a non-empty string" };
@@ -244,6 +251,45 @@ export type LookupLike = (host: string) => Promise<string[]>;
 
 export interface PolicyDeps {
 	lookup: LookupLike;
+	/**
+	 * True when a request to this URL leaves through an HTTP proxy (see `proxyFor`). The proxy then
+	 * resolves the name, and on a network that only reaches the web through its proxy this machine
+	 * often cannot resolve public names at all.
+	 */
+	proxied?: (url: URL) => boolean;
+}
+
+function envOf(env: Record<string, string | undefined>, name: string): string | undefined {
+	return env[name.toLowerCase()]?.trim() || env[name.toUpperCase()]?.trim() || undefined;
+}
+
+/**
+ * The proxy a request to `url` goes through, or undefined when it connects directly. Follows the
+ * rules of the HTTP client pi installs for `fetch` (undici's EnvHttpProxyAgent): `HTTPS_PROXY` /
+ * `HTTP_PROXY` by scheme, and `NO_PROXY` entries that are `*`, a host name (which also covers its
+ * sub-domains, with or without a leading dot or `*.`) or `host:port`.
+ */
+export function proxyFor(url: string, env: Record<string, string | undefined>): string | undefined {
+	let u: URL;
+	try {
+		u = new URL(url);
+	} catch {
+		return undefined;
+	}
+	const proxy = u.protocol === "https:" ? (envOf(env, "https_proxy") ?? envOf(env, "http_proxy")) : envOf(env, "http_proxy");
+	if (!proxy) return undefined;
+	const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	const port = u.port || (u.protocol === "https:" ? "443" : "80");
+	for (const raw of (envOf(env, "no_proxy") ?? "").split(/[,\s]+/)) {
+		if (!raw) continue;
+		if (raw === "*") return undefined;
+		const m = /^(.+?)(?::(\d+))?$/.exec(raw.toLowerCase());
+		if (!m) continue;
+		const name = m[1]!.replace(/^\*?\./, "");
+		if (m[2] && m[2] !== port) continue;
+		if (host === name || host.endsWith(`.${name}`)) return undefined;
+	}
+	return proxy;
 }
 
 /**
@@ -266,16 +312,26 @@ export async function checkUrl(raw: string, cfg: FetchConfig, deps: PolicyDeps):
 	const policy = hostPolicyError(host, cfg);
 	if (policy) throw new Error(policy);
 	if (!(cfg.allowPrivate ?? FETCH_DEFAULTS.allowPrivate)) {
-		const refuse = (what: string) => new Error(`refusing ${what}; set fetch.allowPrivate to true in web-tools.json to fetch private/loopback addresses`);
-		if (isLocalHostname(host)) throw refuse(`local host name "${host}"`);
-		if (isIpLiteral(host)) {
+		const refuse = (what: string) =>
+			new Error(`refusing ${what}; add the host to fetch.privateHosts in web-tools.json (or set fetch.allowPrivate to true for every private/loopback address)`);
+		const trusted = hostMatches(host, cfg.privateHosts ?? []);
+		if (trusted) {
+			// Named by the user as an internal host: private addresses are the point.
+		} else if (isLocalHostname(host)) {
+			throw refuse(`local host name "${host}"`);
+		} else if (isIpLiteral(host)) {
 			if (isPrivateAddress(host)) throw refuse(`private address ${host}`);
+		} else if (deps.proxied?.(url)) {
+			// The request leaves through a proxy, which resolves the name itself and connects from its
+			// own side of the network; what this machine's resolver says (often nothing, behind a
+			// firewall) does not decide where the request ends up. Hosts in NO_PROXY connect directly
+			// and are still resolved and checked below.
 		} else {
 			let addrs: string[];
 			try {
 				addrs = await deps.lookup(host);
 			} catch (e) {
-				throw new Error(`could not resolve ${host}: ${(e as Error).message}`);
+				throw new Error(`could not resolve ${host}: ${(e as Error).message}. If this network reaches the web through a proxy, set HTTPS_PROXY (or "httpProxy" in pi's settings.json).`);
 			}
 			if (!addrs.length) throw new Error(`could not resolve ${host}`);
 			const bad = addrs.find(isPrivateAddress);

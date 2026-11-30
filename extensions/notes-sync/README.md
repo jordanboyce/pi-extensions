@@ -43,7 +43,7 @@ e.g. `"C:\\Users\\me\\Obsidian\\Work"`):
 | `vault` / `folder` | Notes land in `<vault>/<folder>`. Without `vault`, the vault Obsidian currently has open (read from Obsidian's own `obsidian.json`) is used and pi tells you once; with no Obsidian at all they go to `~/.pi/agent/notes`. |
 | `layout` | `project` (default): `<folder>/<project>.md`. `daily`: `<folder>/<project>/YYYY-MM-DD.md`. |
 | `tags` | Added to every entry (default `["pi"]`). |
-| `modelTool` | Register the `save_note` tool for the model (default `true`). |
+| `modelTool` | Register the `save_note` tool for the model (default `true`). It returns `{ path, kind, warnings }` to codemode scripts, is annotated as a non-destructive write, and queues with pi's own `edit`/`write` on the same note file. |
 | `logCompaction` | Log each compaction's Key Decisions as a decision entry (default `false`, see below). |
 | `joplin` | See below. |
 

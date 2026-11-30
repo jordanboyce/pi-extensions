@@ -28,6 +28,11 @@ patch, periodic notes) in every session, so "find my note on X and add this" wor
   appending a duplicate.
 - The names of notes in `Clients/` and `Projects/` (configurable), so the post can `[[link]]` them.
 
+Each repository's `git log` has 20 seconds and 4 MiB. A repository that runs into either is named
+in the evidence (with the commits that arrived whole, for the size cap) rather than silently
+missing from the day. Pressing Esc while a `/daily-log` started during a running turn is still
+collecting cancels it: nothing is sent to the model.
+
 The evidence goes to the model as one message, shown collapsed in the transcript (expand tool
 output to read it), with instructions for the post: frontmatter, headline, Highlights, one section
 per project, Loose ends, By the numbers. It is told to say only what the evidence supports and to

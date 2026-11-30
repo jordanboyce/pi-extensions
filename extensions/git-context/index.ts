@@ -13,9 +13,8 @@
 
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { collectSnapshot, normalizeConfig, renderSnapshot, statusSummary, type Git, type GitContextConfig } from "./snapshot.ts";
 
 const STATUS_KEY = "git-context";
@@ -24,7 +23,7 @@ const SECTION = "git_context";
 const GIT_MAX_BUFFER = 1 << 20;
 
 function configPath(): string {
-	return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "git-context.json");
+	return join(getAgentDir(), "git-context.json");
 }
 
 /** A missing file means defaults; a broken one is reported (and defaults are used) rather than silently ignored. */

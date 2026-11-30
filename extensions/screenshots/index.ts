@@ -18,7 +18,7 @@ import { statSync } from "node:fs";
 import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { convertToPng, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { convertToPng, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import * as tui from "@earendil-works/pi-tui";
 import {
 	applyReplacements,
@@ -43,7 +43,7 @@ import {
 } from "./attach.ts";
 
 function configPath(): string {
-	return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "screenshots.json");
+	return join(getAgentDir(), "screenshots.json");
 }
 
 /** A missing file means defaults; a broken one is reported (and defaults are used) rather than silently ignored. */

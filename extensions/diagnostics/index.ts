@@ -15,7 +15,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	classifyExec,
 	Coalescer,
@@ -30,6 +30,7 @@ import {
 	renderBlock,
 	resolveBinary,
 	resolveTarget,
+	signalMessage,
 	statusText,
 	summarize,
 	validateConfig,
@@ -38,7 +39,7 @@ import {
 const STATUS_KEY = "diagnostics";
 
 function configPath(): string {
-	return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "diagnostics.json");
+	return join(getAgentDir(), "diagnostics.json");
 }
 
 /** A missing file means defaults; a broken one is reported (and defaults are used) rather than silently ignored. */
@@ -132,7 +133,7 @@ export default function diagnostics(pi: ExtensionAPI) {
 			// maxBuffer keeps a pathological run from buffering hundreds of MiB inside pi, and makes
 			// the overflow visible as `truncated` instead of as a checker that "failed".
 			const result = await coalescer.run(key, () => pi.exec(resolved.command, args, { cwd: plan.root, timeout, maxBuffer: config.maxBufferBytes }));
-			const run = classifyExec(result, ctx.signal?.aborted ?? false);
+			const run = classifyExec(result, ctx.signal?.aborted ?? false, platform);
 			if (run.kind === "cancelled") return undefined;
 			if (run.kind === "timeout") {
 				notifyOnce(ctx, `timeout:${plan.name}`, `${plan.name} took longer than ${Math.round(timeout / 1000)} s and was stopped; raise "timeoutMs" in ${configPath()} if the project is large.`);
@@ -149,6 +150,10 @@ export default function diagnostics(pi: ExtensionAPI) {
 					},
 					...diags,
 				];
+			} else if (run.signal) {
+				// Killed from outside (a crash, the OOM killer). What it printed before that is real, but
+				// "no findings" would be a lie, so the model is told the run did not finish.
+				diags = [{ severity: "warning", message: signalMessage(plan.name, run.signal, run.code) }, ...diags];
 			} else if (!all.length && run.code !== 0) {
 				// The checker itself failed (bad config, crash): say so in one line rather than hiding it.
 				const first = run.output.split("\n").map((l: string) => l.trim()).find((l: string) => l) ?? `exit code ${run.code}`;
@@ -223,7 +228,8 @@ export default function diagnostics(pi: ExtensionAPI) {
 		},
 		handler: async (args, ctx) => {
 			const trimmed = args.trim();
-			const [sub = "status"] = trimmed.split(/\s+/);
+			// `"".split()` yields [""], which a destructuring default does not replace.
+			const sub = trimmed.split(/\s+/)[0] || "status";
 			switch (sub) {
 				case "status":
 					ctx.ui.notify(describe(), "info");

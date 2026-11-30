@@ -52,7 +52,7 @@ export interface RepoIdentity {
 	remoteNames: string[];
 }
 
-export type ProfileSource = "flag" | "env" | "pin" | "rule" | "default" | "manual";
+export type ProfileSource = "flag" | "env" | "session" | "pin" | "rule" | "default" | "manual";
 
 export interface Selection {
 	name: string;
@@ -134,14 +134,20 @@ export interface SelectInput {
 	repo: RepoIdentity;
 	flag?: string;
 	envVar?: string;
+	/** Profile this session was forced to earlier (see `rememberedProfile`); ignored when it no longer exists. */
+	session?: string;
 	pinned?: string;
 }
 
-/** Precedence: --env-profile flag > PI_ENV_PROFILE > .pi/env-profile pin > first matching rule > default. */
+/**
+ * Precedence: --env-profile flag > PI_ENV_PROFILE > the profile this session was forced to earlier
+ * > .pi/env-profile pin > first matching rule > default.
+ */
 export function selectProfile(input: SelectInput): Selection | undefined {
 	const { config, repo } = input;
 	if (input.flag) return { name: input.flag, source: "flag" };
 	if (input.envVar) return { name: input.envVar, source: "env" };
+	if (input.session && config.profiles[input.session]) return { name: input.session, source: "session" };
 	if (input.pinned) return { name: input.pinned, source: "pin" };
 	for (const rule of config.rules ?? []) {
 		if (ruleMatches(rule, repo)) return { name: rule.profile, source: "rule" };
@@ -150,11 +156,66 @@ export function selectProfile(input: SelectInput): Selection | undefined {
 	return undefined;
 }
 
+/**
+ * Value of `--<name> <value>` or `--<name>=<value>` on a command line, or undefined. Arguments
+ * after `--` are messages, not flags. Used while the extension loads, before pi hands out flags.
+ */
+export function flagFromArgv(argv: readonly string[], name: string): string | undefined {
+	const flag = `--${name}`;
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i]!;
+		if (arg === "--") return undefined;
+		if (arg === flag) {
+			const value = argv[i + 1];
+			return value && !value.startsWith("-") ? value : undefined;
+		}
+		if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1) || undefined;
+	}
+	return undefined;
+}
+
 /** First non-empty, non-comment line of a `.pi/env-profile` pin file. */
 export function parsePin(text: string): string | undefined {
 	for (const line of text.split(/\r?\n/)) {
 		const t = line.trim();
 		if (t && !t.startsWith("#")) return t;
+	}
+	return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Session memory
+// ---------------------------------------------------------------------------
+
+/** `customType` of the session entries that record a forced profile. */
+export const MEMORY_ENTRY = "env-switch";
+
+/** Sources that mean "the user picked this profile", as opposed to a rule or a default picking it. */
+export const FORCED_SOURCES: readonly ProfileSource[] = ["flag", "env", "manual", "session"];
+
+export interface ProfileMemory {
+	/** The forced profile, or null when the session went back to automatic selection. */
+	profile: string | null;
+	/** How it was forced the first time: "flag", "env" or "manual". */
+	source?: string;
+}
+
+/**
+ * The profile a session was last forced to, from its branch entries (newest wins), or undefined
+ * when it never was or has since gone back to automatic selection.
+ *
+ * A session resumed by `pi --session <id>`, `/resume`, `/reload` or a terminal that reopens pi
+ * (pi 1.7 program resume) starts without the `--env-profile` flag, the `PI_ENV_PROFILE` variable
+ * and any `/env use` of the run that created it. Without this record it would fall back to rule
+ * matching and could put another profile's keys behind the same conversation.
+ */
+export function rememberedProfile(entries: readonly unknown[]): { profile: string; source?: string } | undefined {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i];
+		if (!isPlainObject(entry) || entry.type !== "custom" || entry.customType !== MEMORY_ENTRY) continue;
+		const data = entry.data;
+		if (!isPlainObject(data) || typeof data.profile !== "string" || !data.profile) return undefined;
+		return { profile: data.profile, source: typeof data.source === "string" ? data.source : undefined };
 	}
 	return undefined;
 }
@@ -215,6 +276,17 @@ export async function resolveProfile(name: string, config: EnvSwitchConfig, deps
 	return { name, profile, values, errors };
 }
 
+/** True when a profile has values that can change while it is active: a `!command` or a `file:`. */
+export function hasDynamicValues(profile: Profile): boolean {
+	return Object.values(profile.env ?? {}).some((raw) => raw.startsWith("!") || raw.startsWith("file:"));
+}
+
+/** Variables whose value differs between two resolutions of a profile (set, changed or gone), sorted. */
+export function changedValues(before: Record<string, string>, after: Record<string, string>): string[] {
+	const names = new Set([...Object.keys(before), ...Object.keys(after)]);
+	return [...names].filter((name) => before[name] !== after[name]).sort();
+}
+
 // ---------------------------------------------------------------------------
 // Apply / restore
 // ---------------------------------------------------------------------------
@@ -250,6 +322,16 @@ export class EnvApplier {
 			else this.env[key] = original;
 		}
 		this.originals.clear();
+	}
+
+	/** A copy of the environment as it would be with the profile undone, without undoing it. */
+	baseEnv(): NodeJS.ProcessEnv {
+		const base = { ...this.env };
+		for (const [key, original] of this.originals) {
+			if (original === undefined) delete base[key];
+			else base[key] = original;
+		}
+		return base;
 	}
 
 	private remember(key: string): void {
@@ -355,37 +437,78 @@ export interface Leak {
 	field: string;
 }
 
+/** Built-in tools that only read the workspace: nothing they are given is stored or sent anywhere. */
+const READ_ONLY_BUILTINS = new Set(["read", "grep", "find", "ls"]);
+/** Nesting below which a tool input is not searched; real inputs are a few levels deep. */
+const MAX_INPUT_DEPTH = 8;
+
+/** What a tool says about itself (pi `ToolAnnotations`, as MCP defines them). */
+export interface ToolHints {
+	readOnlyHint?: boolean;
+	openWorldHint?: boolean;
+}
+
+/**
+ * A tool that cannot carry a value out of the session: it changes nothing and reaches nothing
+ * outside. Missing hints take the MCP defaults (not read-only, open world), so a tool has to
+ * declare both to be exempt; a read-only web search still sends its query to someone.
+ */
+export function isContained(toolName: string, hints: ToolHints | undefined): boolean {
+	if (READ_ONLY_BUILTINS.has(toolName)) return true;
+	return hints?.readOnlyHint === true && hints.openWorldHint === false;
+}
+
+function collectStrings(value: unknown, field: string, depth: number, out: { field: string; text: string }[]): void {
+	if (typeof value === "string") {
+		if (value) out.push({ field: field || "input", text: value });
+	} else if (depth >= MAX_INPUT_DEPTH) {
+		return;
+	} else if (Array.isArray(value)) {
+		value.forEach((item, i) => collectStrings(item, `${field}[${i}]`, depth + 1, out));
+	} else if (isPlainObject(value)) {
+		for (const [k, v] of Object.entries(value)) collectStrings(v, field ? `${field}.${k}` : k, depth + 1, out);
+	}
+}
+
 /**
  * The parts of a tool call that end up somewhere durable: file contents a write/edit puts on disk,
- * and command lines a shell records. A secret that only lives in `process.env` cannot be
- * committed; one copied through these can.
+ * command lines a shell records, and everything handed to a tool that is not contained (an MCP
+ * server that writes notes, a codemode script, a web search). A secret that only lives in
+ * `process.env` cannot be committed or sent; one copied through these can.
+ *
+ * `edit` is searched in `newText` only: removing a secret that is already in a file names it in
+ * `oldText`, and that has to stay possible.
  */
-export function toolTexts(toolName: string, input: unknown): { field: string; text: string }[] {
-	if (!isPlainObject(input)) return [];
+export function toolTexts(toolName: string, input: unknown, hints?: ToolHints): { field: string; text: string }[] {
 	const out: { field: string; text: string }[] = [];
-	if (toolName === "write" && typeof input.content === "string") out.push({ field: "content", text: input.content });
-	if (toolName === "edit" && Array.isArray(input.edits)) {
-		input.edits.forEach((edit, i) => {
-			if (isPlainObject(edit) && typeof edit.newText === "string") out.push({ field: `edits[${i}].newText`, text: edit.newText });
-		});
-	}
-	if ((toolName === "bash" || toolName === "powershell") && typeof input.command === "string") {
-		out.push({ field: "command", text: input.command });
+	if (toolName === "write") {
+		if (isPlainObject(input) && typeof input.content === "string") out.push({ field: "content", text: input.content });
+	} else if (toolName === "edit") {
+		if (isPlainObject(input) && Array.isArray(input.edits)) {
+			input.edits.forEach((edit, i) => {
+				if (isPlainObject(edit) && typeof edit.newText === "string") out.push({ field: `edits[${i}].newText`, text: edit.newText });
+			});
+		}
+	} else if (toolName === "bash" || toolName === "powershell") {
+		if (isPlainObject(input) && typeof input.command === "string") out.push({ field: "command", text: input.command });
+	} else if (!isContained(toolName, hints)) {
+		collectStrings(input, "", 0, out);
 	}
 	return out;
 }
 
 /**
- * First active secret whose literal value this call would persist, or undefined. Matches the
- * value, not the name, so `${VAR}` references and the usual `export KEY=…`-free commands pass.
+ * First active secret whose literal value this call would persist or send, or undefined. Matches
+ * the value, not the name, so `${VAR}` references and the usual `export KEY=…`-free commands pass.
  * Values below the redaction floor are ignored: they are too short to be secrets, and every
  * longer one would match ordinary prose.
  */
-export function findSecretLeak(toolName: string, input: unknown, secrets: Record<string, string>): Leak | undefined {
+export function findSecretLeak(toolName: string, input: unknown, secrets: Record<string, string>, hints?: ToolHints): Leak | undefined {
 	const entries = Object.entries(secrets)
 		.filter(([, value]) => value.length >= MIN_SECRET_LENGTH)
 		.sort((a, b) => b[1].length - a[1].length);
-	for (const { field, text } of toolTexts(toolName, input)) {
+	if (!entries.length) return undefined;
+	for (const { field, text } of toolTexts(toolName, input, hints)) {
 		for (const [name, value] of entries) {
 			if (text.includes(value)) return { name, field };
 		}

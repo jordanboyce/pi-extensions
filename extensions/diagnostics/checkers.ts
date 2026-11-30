@@ -5,6 +5,7 @@
  * coalescer. No pi imports, so it runs under plain `node --test`.
  */
 
+import { constants as osConstants } from "node:os";
 import { posix, win32 } from "node:path";
 
 export type Format = "tsc" | "pyright" | "generic";
@@ -425,7 +426,8 @@ export function statusText(name: string, counts: Counts): string {
 // -- process results --------------------------------------------------------------
 
 export type ExecOutcome =
-	| { kind: "done"; output: string; code: number }
+	/** `signal` is set when something other than pi ended the checker with a signal (a crash, the OOM killer). */
+	| { kind: "done"; output: string; code: number; signal?: string }
 	| { kind: "truncated"; output: string }
 	| { kind: "timeout" }
 	| { kind: "cancelled" };
@@ -439,12 +441,33 @@ export type ExecOutcome =
 export function classifyExec(
 	result: { stdout: string; stderr: string; code: number; killed: boolean; truncated: boolean },
 	aborted: boolean,
+	platform: string = process.platform,
 ): ExecOutcome {
 	if (aborted) return { kind: "cancelled" };
 	const output = `${result.stdout}\n${result.stderr}`;
 	if (result.truncated) return { kind: "truncated", output };
 	if (result.killed) return { kind: "timeout" };
-	return { kind: "done", output, code: result.code };
+	const signal = signalFromExitCode(result.code, platform);
+	return signal ? { kind: "done", output, code: result.code, signal } : { kind: "done", output, code: result.code };
+}
+
+/**
+ * The signal behind an exit code. Pi 1.6+ reports a command ended by a signal as 128 + the signal
+ * number, like a shell (137 for SIGKILL, 139 for SIGSEGV); before that it reported 0, which made a
+ * checker the kernel killed for memory look like a clean run with no findings. Windows has no
+ * such convention, so its exit codes are never read as signals.
+ */
+export function signalFromExitCode(code: number, platform: string, signals: Readonly<Record<string, number>> = osConstants.signals): string | undefined {
+	if (platform === "win32" || !Number.isInteger(code) || code <= 128 || code > 128 + 64) return undefined;
+	const n = code - 128;
+	// Several names can share a number (SIGIOT/SIGABRT); the first one node lists is the common name.
+	return Object.entries(signals).find(([, value]) => value === n)?.[0];
+}
+
+/** The line that tells the model a checker died instead of finishing; its findings, if any, are partial. */
+export function signalMessage(name: string, signal: string, code: number): string {
+	const why = signal === "SIGKILL" ? " (the system may have run out of memory)" : "";
+	return `${name} was ended by ${signal}${why} before it finished (exit code ${code}); findings may be missing.`;
 }
 
 export function formatBytes(n: number): string {

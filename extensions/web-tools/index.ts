@@ -12,9 +12,9 @@
 
 import { lookup } from "node:dns/promises";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
 	FETCH_DEFAULTS,
@@ -22,6 +22,7 @@ import {
 	fetchPage,
 	formatFetchResult,
 	formatSearchResults,
+	proxyFor,
 	resolveSearchConfig,
 	searchWeb,
 	truncateText,
@@ -31,12 +32,8 @@ import {
 	type WebToolsConfig,
 } from "./web.ts";
 
-function agentDir(): string {
-	return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-}
-
 function configPath(): string {
-	return process.env.PI_WEB_TOOLS_CONFIG || join(agentDir(), "web-tools.json");
+	return process.env.PI_WEB_TOOLS_CONFIG || join(getAgentDir(), "web-tools.json");
 }
 
 async function loadConfig(): Promise<WebToolsConfig> {
@@ -54,6 +51,35 @@ async function loadConfig(): Promise<WebToolsConfig> {
 
 const dnsLookup: LookupLike = async (host) => (await lookup(host, { all: true, verbatim: true })).map((a) => a.address);
 const realFetch = fetch as unknown as FetchLike;
+// Pi routes `fetch` through HTTPS_PROXY / HTTP_PROXY / NO_PROXY (and its "httpProxy" setting, which
+// it applies as those variables). Read per call: env-switch may change them between sessions.
+const proxied = (url: URL): boolean => proxyFor(url.href, process.env) !== undefined;
+
+// Both tools only read, and both reach the open web: a permission extension can let them through
+// without a prompt, and anything that guards what leaves the machine still sees them.
+const WEB_ANNOTATIONS = { readOnlyHint: true, openWorldHint: true } as const;
+
+// What a codemode script gets back instead of the formatted text, so it can fetch several pages
+// in parallel and keep only the part the model needs.
+const fetchOutput = Type.Object({
+	url: Type.String({ description: "URL as requested" }),
+	finalUrl: Type.String({ description: "URL after redirects" }),
+	status: Type.Integer(),
+	contentType: Type.String(),
+	kind: Type.String({ description: "html (converted to Markdown), markdown, text or json" }),
+	title: Type.Optional(Type.String()),
+	redirects: Type.Integer(),
+	text: Type.String({ description: "Readable text, cut at maxChars" }),
+	chars: Type.Integer({ description: "Length of the full text" }),
+	truncated: Type.Boolean({ description: "True when text is cut or the download hit the size limit" }),
+	fullTextPath: Type.Optional(Type.String({ description: "File holding the full text when it was cut" })),
+});
+
+const searchOutput = Type.Object({
+	provider: Type.String(),
+	query: Type.String(),
+	results: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), snippet: Type.String() })),
+});
 
 export default function webTools(pi: ExtensionAPI) {
 	pi.registerTool({
@@ -78,12 +104,14 @@ export default function webTools(pi: ExtensionAPI) {
 				}),
 			),
 		}),
+		outputSchema: fetchOutput,
+		annotations: WEB_ANNOTATIONS,
 		async execute(_id, params, signal) {
 			const config = await loadConfig();
 			const fetchCfg = config.fetch ?? {};
 			const ceiling = fetchCfg.maxChars ?? FETCH_DEFAULTS.maxChars;
 			const maxChars = Math.min(params.maxChars ?? ceiling, ceiling);
-			const page = await fetchPage(params.url, fetchCfg, { fetch: realFetch, lookup: dnsLookup, signal });
+			const page = await fetchPage(params.url, fetchCfg, { fetch: realFetch, lookup: dnsLookup, proxied, signal });
 			const body = truncateText(page.text, maxChars);
 			let fullTextPath: string | undefined;
 			if (body.truncated) {
@@ -91,8 +119,22 @@ export default function webTools(pi: ExtensionAPI) {
 				fullTextPath = join(dir, page.kind === "html" || page.kind === "markdown" ? "page.md" : page.kind === "json" ? "page.json" : "page.txt");
 				await writeFile(fullTextPath, page.text, "utf8");
 			}
+			const truncated = body.truncated || page.bodyTruncated;
 			return {
 				content: [{ type: "text", text: formatFetchResult({ page, body, fullTextPath, maxChars }) }],
+				structuredContent: {
+					url: params.url,
+					finalUrl: page.url,
+					status: page.status,
+					contentType: page.contentType,
+					kind: page.kind,
+					...(page.title ? { title: page.title } : {}),
+					redirects: page.redirects,
+					text: body.text,
+					chars: body.total,
+					truncated,
+					...(fullTextPath ? { fullTextPath } : {}),
+				},
 				details: {
 					url: params.url,
 					finalUrl: page.url,
@@ -103,7 +145,7 @@ export default function webTools(pi: ExtensionAPI) {
 					redirects: page.redirects,
 					chars: body.total,
 					shown: body.shown,
-					truncated: body.truncated || page.bodyTruncated,
+					truncated,
 					fullTextPath,
 				},
 			};
@@ -126,6 +168,8 @@ export default function webTools(pi: ExtensionAPI) {
 			query: Type.String({ description: "Search query" }),
 			count: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_SEARCH_COUNT, description: `Number of results (default from config, usually 5; at most ${MAX_SEARCH_COUNT})` })),
 		}),
+		outputSchema: searchOutput,
+		annotations: WEB_ANNOTATIONS,
 		async execute(_id, params, signal) {
 			const config = await loadConfig();
 			const resolved = resolveSearchConfig(config.search);
@@ -137,6 +181,7 @@ export default function webTools(pi: ExtensionAPI) {
 			});
 			return {
 				content: [{ type: "text", text: formatSearchResults(params.query, results, resolved.provider) }],
+				structuredContent: { provider: resolved.provider, query: params.query, results: results.map((r) => ({ title: r.title, url: r.url, snippet: r.snippet })) },
 				details: { provider: resolved.provider, query: params.query, count: results.length, results },
 			};
 		},

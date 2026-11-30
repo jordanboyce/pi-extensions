@@ -1,0 +1,26 @@
+{
+  "gateways": {
+    "work-litellm": {
+      "name": "Work LiteLLM",
+      "baseUrl": "https://litellm.corp.example.com/v1",
+      "apiKey": "!cat ~/.config/litellm/api-key",
+      "kind": "litellm",
+      "exclude": ["*embed*", "*rerank*", "*whisper*", "*tts*", "*moderation*", "*transcri*"],
+      "models": {
+        "claude-*": { "compat": { "cacheControlFormat": "anthropic" } }
+      }
+    },
+    "hpc": {
+      "name": "HPC models",
+      "baseUrl": "https://hpc-llm.corp.example.com/v1",
+      "apiKey": "$HPC_LLM_API_KEY",
+      "kind": "openai",
+      "defaults": { "contextWindow": 32768, "maxTokens": 8192 },
+      "models": {
+        "qwen3-coder-32b": { "name": "Qwen3 Coder 32B (HPC)", "contextWindow": 131072 }
+      }
+    }
+  },
+  "timeoutMs": 8000,
+  "warnKeyExpiryDays": 3
+}
