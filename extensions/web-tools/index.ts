@@ -4,7 +4,8 @@
  * Gives the model two web tools pi lacks out of the box:
  *
  *   web_fetch(url, maxChars?)   GET a page and return its readable text as Markdown
- *   web_search(query, count?)   query Brave Search or Tavily and return title/URL/snippet rows
+ *   web_search(query, count?)   query Brave Search, Tavily or your own SearXNG instance and return
+ *                               title/URL/snippet rows
  *
  * Fetches refuse non-http(s) schemes and, by default, loopback/private/link-local
  * targets (also on every redirect hop). Config in ~/.pi/agent/web-tools.json.
@@ -157,9 +158,9 @@ export default function webTools(pi: ExtensionAPI) {
 		label: "Web search",
 		description:
 			"Search the web and return a numbered list of results with title, URL and snippet. " +
-			"Uses the search provider configured in ~/.pi/agent/web-tools.json (Brave Search or Tavily) with an API key from the environment. " +
+			"Uses the search provider configured in ~/.pi/agent/web-tools.json: Brave Search or Tavily with an API key from the environment, or a self-hosted SearXNG instance. " +
 			"Snippets are excerpts: fetch a result with web_fetch before relying on its content.",
-		promptSnippet: "web_search: search the web (Brave or Tavily) for titles, URLs and snippets",
+		promptSnippet: "web_search: search the web for titles, URLs and snippets",
 		promptGuidelines: [
 			"Use web_search for current events, library versions, documentation and anything you are unsure about; then web_fetch the promising results instead of answering from snippets.",
 			"Cite the URLs of search results you rely on.",

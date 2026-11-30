@@ -9,7 +9,7 @@ Linux, on an open network or behind a corporate proxy with a model gateway.
 | [`env-switch`](extensions/env-switch/README.md) | Picks an env profile per repo (git remote, remote name, path) and swaps API keys/tokens in, so production keys and billing tiers never cross projects. Redacts secrets from tool output, blocks tool calls that would write or send an active secret, keeps a forced profile when the session is resumed, and re-reads rotating keys after a 401. |
 | [`notes-sync`](extensions/notes-sync/README.md) | `/note`, `/decision`, `/arch`, `/todo` append to a folder Obsidian watches (optionally Joplin), tagged with project and branch. |
 | [`git-context`](extensions/git-context/README.md) | Injects branch, recent commits, branch-only commits and uncommitted changes into the system prompt at startup. |
-| [`web-tools`](extensions/web-tools/README.md) | `web_fetch` (URL to readable Markdown, with redirect and private-address guards) and `web_search` (Brave Search or Tavily) tools for the model. Both work through an HTTP proxy and return structured data to codemode scripts. |
+| [`web-tools`](extensions/web-tools/README.md) | `web_fetch` (URL to readable Markdown, with redirect and private-address guards) and `web_search` (Brave Search, Tavily or a self-hosted SearXNG instance) tools for the model. Both work through an HTTP proxy and return structured data to codemode scripts. |
 | [`diagnostics`](extensions/diagnostics/README.md) | Runs `tsc`, `pyright`/`pyflakes` or `go vet` after every edit or write and appends the errors for the touched file to the tool result, so the model sees what it broke immediately. |
 | [`screenshots`](extensions/screenshots/README.md) | Attaches image paths in a prompt (Alt+V pastes, drag-and-drop, typed paths) as real images when you send. `/screenshot` adds your newest Win+Shift+S / Cmd+Shift+4 capture, and `/paste-image` adds the clipboard image. |
 | [`obsidian`](extensions/obsidian/README.md) | `/daily-log` (today, yesterday or a date) turns the day's git commits (every repo under your roots) and pi/Claude Code sessions into a blog-style daily log the model writes into your vault; `/obsidian status` / `/obsidian open`. Also registers Docker Desktop's `obsidian` MCP server with pi. |
@@ -75,7 +75,9 @@ Where the only models are behind a gateway and the web is behind a proxy:
    the gateway uses a private CA, start pi with `NODE_EXTRA_CA_CERTS=/path/to/ca.pem`.
 3. Set `PI_OFFLINE=1` so pi does not wait on pi.dev for version and catalog checks.
 4. `web_fetch` works through the proxy as is; name internal sites in `fetch.privateHosts`
-   ([`web-tools`](extensions/web-tools/README.md#behind-a-proxy)).
+   ([`web-tools`](extensions/web-tools/README.md#behind-a-proxy)). If the hosted search APIs are
+   not allowed, point `web_search` at a SearXNG instance inside the network
+   (`"provider": "searxng"`).
 5. `/gateways` shows each gateway's route, key source, key expiry and the reason for a failure.
 
 The same configuration keeps working away from that network: gateways keep their cached model

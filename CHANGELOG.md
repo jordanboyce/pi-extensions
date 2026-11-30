@@ -2,6 +2,18 @@
 
 Pi reads this file after `pi update` and shows the entries newer than the version it last saw.
 
+## [0.4.0] - 2026-11-30
+
+### Added
+
+- **web-tools**: `web_search` can use a self-hosted [SearXNG](https://github.com/searxng/searxng)
+  instance (`"provider": "searxng"` with `search.endpoint`), for networks where Brave and Tavily
+  are not reachable or not allowed. No key is needed (a bearer token is sent when
+  `SEARXNG_API_KEY` is set, for an instance behind an authenticating proxy), and `search.params`
+  passes `engines`, `categories`, `language` and the like to the instance. The tool explains the
+  two failures such an instance usually has: HTTP 403 because `json` is not enabled under
+  `search.formats`, and an empty page because the instance's engines did not answer.
+
 ## [0.3.0] - 2026-11-30
 
 Moves the package onto pi 1.7 and makes it work where the only models are behind a gateway and

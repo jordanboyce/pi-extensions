@@ -10,7 +10,7 @@
 // Config
 // ---------------------------------------------------------------------------
 
-export const PROVIDERS = ["brave", "tavily"] as const;
+export const PROVIDERS = ["brave", "tavily", "searxng"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
 export interface FetchConfig {
@@ -37,14 +37,23 @@ export interface FetchConfig {
 }
 
 export interface SearchConfig {
-	/** Default "brave". */
+	/** Default "brave". "searxng" is a SearXNG instance you (or your organisation) host. */
 	provider?: Provider;
-	/** Env var holding the API key. Default BRAVE_SEARCH_API_KEY / TAVILY_API_KEY. */
+	/**
+	 * Env var holding the API key. Default BRAVE_SEARCH_API_KEY / TAVILY_API_KEY. For "searxng" the
+	 * default is SEARXNG_API_KEY and the key is optional: an instance needs none, and one behind an
+	 * authenticating reverse proxy gets it as a bearer token.
+	 */
 	apiKeyEnv?: string;
 	/** Default result count. Default 5, ceiling 20. */
 	count?: number;
-	/** Override the provider's endpoint (tests, proxies). */
+	/** Override the provider's endpoint (tests, proxies). Required for "searxng": the instance's URL. */
 	endpoint?: string;
+	/**
+	 * Extra query parameters for "searxng", e.g. `{ "engines": "duckduckgo,wikipedia", "language": "en" }`
+	 * (also `categories`, `safesearch`, `time_range`). `q` and `format` are set by the tool.
+	 */
+	params?: Record<string, string>;
 }
 
 export interface WebToolsConfig {
@@ -70,12 +79,20 @@ export const DEFAULT_SEARCH_COUNT = 5;
 export const DEFAULT_KEY_ENV: Record<Provider, string> = {
 	brave: "BRAVE_SEARCH_API_KEY",
 	tavily: "TAVILY_API_KEY",
+	searxng: "SEARXNG_API_KEY",
 };
 
+/** A SearXNG instance is yours, so it has no default address: `search.endpoint` names it. */
 export const DEFAULT_ENDPOINT: Record<Provider, string> = {
 	brave: "https://api.search.brave.com/res/v1/web/search",
 	tavily: "https://api.tavily.com/search",
+	searxng: "",
 };
+
+/** Providers that answer without a key. */
+const KEY_OPTIONAL: ReadonlySet<Provider> = new Set(["searxng"]);
+/** Query parameters the tool sets itself. */
+const RESERVED_PARAMS = new Set(["q", "format"]);
 
 /** Undici wraps socket errors in a TypeError whose `cause` carries the useful text. */
 function errorMessage(e: unknown): string {
@@ -132,8 +149,17 @@ export function validateConfig(raw: unknown): { config?: WebToolsConfig; error?:
 		if (s.endpoint !== undefined) {
 			if (typeof s.endpoint !== "string" || !/^https?:\/\//i.test(s.endpoint)) return { error: "search.endpoint must be an http(s) URL" };
 		}
+		if (s.params !== undefined) {
+			if (!isPlainObject(s.params) || !Object.values(s.params).every((v) => typeof v === "string")) return { error: "search.params must map query parameter names to strings" };
+			if (s.provider !== "searxng") return { error: 'search.params is only used with "provider": "searxng"' };
+			const reserved = Object.keys(s.params).find((k) => RESERVED_PARAMS.has(k.toLowerCase()));
+			if (reserved) return { error: `search.params.${reserved} is set by the tool; remove it` };
+		}
+		if (s.provider === "searxng" && s.endpoint === undefined) {
+			return { error: 'search.endpoint is required with "provider": "searxng": the URL of your SearXNG instance, e.g. "https://search.example.com"' };
+		}
 		for (const key of Object.keys(s)) {
-			if (!["provider", "apiKeyEnv", "count", "endpoint"].includes(key)) return { error: `unknown key search.${key}` };
+			if (!["provider", "apiKeyEnv", "count", "endpoint", "params"].includes(key)) return { error: `unknown key search.${key}` };
 		}
 	}
 	return { config: raw as WebToolsConfig };
@@ -1025,9 +1051,36 @@ export function resolveSearchConfig(cfg: SearchConfig | undefined): { provider: 
 	};
 }
 
+/** The search URL of a SearXNG instance: its base URL, with `/search` added unless it is already there. */
+export function searxngSearchUrl(endpoint: string): URL {
+	const url = new URL(endpoint);
+	const path = url.pathname.replace(/\/+$/, "");
+	url.pathname = /\/search$/.test(path) ? path : `${path}/search`;
+	return url;
+}
+
 /** Builds the provider request; the key is only ever placed in a header or the JSON body, never the URL. */
-export function buildSearchRequest(provider: Provider, endpoint: string, apiKey: string, query: string, count: number, signal?: AbortSignal): SearchRequest {
+export function buildSearchRequest(
+	provider: Provider,
+	endpoint: string,
+	apiKey: string,
+	query: string,
+	count: number,
+	signal?: AbortSignal,
+	params?: Record<string, string>,
+): SearchRequest {
 	const n = Math.min(Math.max(1, Math.floor(count)), MAX_SEARCH_COUNT);
+	if (provider === "searxng") {
+		// SearXNG's JSON API: GET /search?q=…&format=json. It has no result-count parameter (a page is
+		// whatever its engines return), so the caller cuts the list.
+		const url = searxngSearchUrl(endpoint);
+		for (const [k, v] of Object.entries(params ?? {})) if (!RESERVED_PARAMS.has(k.toLowerCase())) url.searchParams.set(k, v);
+		url.searchParams.set("q", query);
+		url.searchParams.set("format", "json");
+		const headers: Record<string, string> = { Accept: "application/json" };
+		if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+		return { url: url.href, init: { method: "GET", headers, signal } };
+	}
 	if (provider === "brave") {
 		const url = new URL(endpoint);
 		url.searchParams.set("q", query);
@@ -1088,16 +1141,20 @@ export async function searchWeb(query: string, count: number | undefined, cfg: S
 	const q = query.trim();
 	if (!q) throw new Error("query must not be empty");
 	const resolved = resolveSearchConfig(cfg);
-	const apiKey = deps.env[resolved.apiKeyEnv]?.trim();
-	if (!apiKey) {
+	const apiKey = deps.env[resolved.apiKeyEnv]?.trim() ?? "";
+	if (!apiKey && !KEY_OPTIONAL.has(resolved.provider)) {
 		throw new Error(
 			`web_search needs an API key: set the ${resolved.apiKeyEnv} environment variable (${resolved.provider} provider). ` +
 				`Change the provider or variable name under "search" in ~/.pi/agent/web-tools.json.`,
 		);
 	}
+	if (!resolved.endpoint) {
+		throw new Error(`web_search with the ${resolved.provider} provider needs "search.endpoint" in ~/.pi/agent/web-tools.json: the URL of your instance.`);
+	}
+	const wanted = Math.min(Math.max(1, Math.floor(count ?? resolved.count)), MAX_SEARCH_COUNT);
 	const signals = [AbortSignal.timeout(deps.timeoutMs ?? FETCH_DEFAULTS.timeoutMs)];
 	if (deps.signal) signals.push(deps.signal);
-	const req = buildSearchRequest(resolved.provider, resolved.endpoint, apiKey, q, count ?? resolved.count, AbortSignal.any(signals));
+	const req = buildSearchRequest(resolved.provider, resolved.endpoint, apiKey, q, wanted, AbortSignal.any(signals), cfg?.params);
 	let res: FetchResponseLike;
 	try {
 		res = await deps.fetch(req.url, req.init);
@@ -1107,7 +1164,14 @@ export async function searchWeb(query: string, count: number | undefined, cfg: S
 	}
 	const text = await res.text();
 	if (!res.ok) {
-		const hint = res.status === 401 || res.status === 403 ? ` (check ${resolved.apiKeyEnv})` : res.status === 429 ? " (rate limited or quota exhausted)" : "";
+		const hint =
+			resolved.provider === "searxng" && res.status === 403
+				? ' (a SearXNG instance refuses format=json until "json" is listed under search.formats in its settings.yml)'
+				: res.status === 401 || res.status === 403
+					? ` (check ${resolved.apiKeyEnv})`
+					: res.status === 429
+						? " (rate limited or quota exhausted)"
+						: "";
 		throw new Error(`${resolved.provider} search API returned HTTP ${res.status}${hint}: ${text.replace(/\s+/g, " ").trim().slice(0, 300)}`);
 	}
 	let json: unknown;
@@ -1116,7 +1180,27 @@ export async function searchWeb(query: string, count: number | undefined, cfg: S
 	} catch {
 		throw new Error(`${resolved.provider} search API returned non-JSON: ${text.slice(0, 200)}`);
 	}
-	return parseSearchResponse(resolved.provider, json);
+	const results = parseSearchResponse(resolved.provider, json);
+	if (resolved.provider === "searxng" && !results.length) {
+		// SearXNG answers 200 either way; say why there is nothing instead of "no results".
+		if (isPlainObject(json) && typeof json.error === "string" && json.error) throw new Error(`searxng search failed: ${json.error.slice(0, 300)}`);
+		const down = unresponsiveEngines(json);
+		if (down.length) {
+			throw new Error(`searxng returned no results because its engines did not answer (${down.join("; ")}). Check that the instance itself can reach them, e.g. its outgoing proxy.`);
+		}
+	}
+	return results.slice(0, wanted);
+}
+
+/** `unresponsive_engines` of a SearXNG response as "engine: reason" strings; entries are [engine, reason] pairs. */
+export function unresponsiveEngines(json: unknown): string[] {
+	if (!isPlainObject(json) || !Array.isArray(json.unresponsive_engines)) return [];
+	const out: string[] = [];
+	for (const e of json.unresponsive_engines) {
+		if (Array.isArray(e) && typeof e[0] === "string") out.push(typeof e[1] === "string" && e[1] ? `${e[0]}: ${e[1]}` : e[0]);
+		else if (typeof e === "string") out.push(e);
+	}
+	return out.slice(0, 8);
 }
 
 export function formatSearchResults(query: string, results: SearchResult[], provider: Provider, snippetChars = 400): string {
