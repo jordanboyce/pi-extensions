@@ -19,7 +19,7 @@ import { request as httpsRequest } from "node:https";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, withFileMutationQueue, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
@@ -49,13 +49,18 @@ import {
 	sessionCandidate,
 	summarizeDigest,
 	validateConfig,
+	wholeGitLogRecords,
 } from "./digest.ts";
 
 const STATUS_KEY = "obsidian";
 const MESSAGE_TYPE = "obsidian-daily-log";
+/** One day of `git log` per repository; a busy monorepo can still print a lot. */
+const GIT_MAX_BUFFER = 4 << 20;
+const GIT_TIMEOUT_MS = 20_000;
 
+/** Read through pi on every use: `--agent-dir` (pi 1.7) and `PI_CODING_AGENT_DIR` both move it, and pi expands `~`. */
 function agentDir(): string {
-	return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+	return getAgentDir();
 }
 
 function configPath(): string {
@@ -213,7 +218,7 @@ export default async function obsidian(pi: ExtensionAPI) {
 
 	// -- evidence collection ---------------------------------------------
 
-	async function collect(ctx: ExtensionContext, config: ObsidianConfig, vault: Vault, day: Day): Promise<Digest> {
+	async function collect(ctx: ExtensionContext, config: ObsidianConfig, vault: Vault, day: Day, signal: AbortSignal | undefined): Promise<Digest> {
 		const warnings: string[] = [];
 		const gitCfg = config.git ?? {};
 		const roots = gitCfg.roots?.length ? gitCfg.roots : [dirname(ctx.cwd)];
@@ -223,7 +228,14 @@ export default async function obsidian(pi: ExtensionAPI) {
 			git: async (dir, args) => {
 				// A day of commits is bounded by the date filters, but a large monorepo still prints a
 				// lot; the cap keeps that inside pi and lets Esc cancel the whole collection.
-				const r = await pi.exec("git", args, { cwd: dir, timeout: 20_000, maxBuffer: 4 << 20, signal: ctx.signal });
+				const r = await pi.exec("git", args, { cwd: dir, timeout: 20_000, maxBuffer: GIT_MAX_BUFFER, signal });
+				if (r.truncated) {
+					// Keep the commits that arrived whole and say the rest is missing, instead of dropping the
+					// busiest repository of the day from the log.
+					warnings.push(`${basename(dir)}: git printed more than ${GIT_MAX_BUFFER >> 20} MiB for this day; some commits are missing`);
+					return { stdout: wholeGitLogRecords(r.stdout), code: 0 };
+				}
+				if (r.killed && !signal?.aborted) warnings.push(`${basename(dir)}: git took longer than ${GIT_TIMEOUT_MS / 1000} s and was stopped; its commits are missing`);
 				return { stdout: r.stdout, code: r.code };
 			},
 			canonical: (p) => realpathSync.native(p),
@@ -305,6 +317,14 @@ export default async function obsidian(pi: ExtensionAPI) {
 			markdown: Type.String({ description: "Complete Markdown content of the note" }),
 			mode: Type.Optional(StringEnum(["replace", "append"] as const, { description: "replace (default) overwrites the note for that date; append adds to its end" })),
 		}),
+		outputSchema: Type.Object({
+			path: Type.String({ description: "Absolute path of the note" }),
+			vault: Type.String(),
+			relativePath: Type.String({ description: "Path inside the vault" }),
+			mode: Type.String(),
+		}),
+		// Writes inside the vault only; the default mode replaces the day's note.
+		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
 		async execute(_id, params) {
 			const day = resolveDay(params.date);
 			if (!day) throw new Error(`"${params.date}" is not a valid date (YYYY-MM-DD)`);
@@ -313,12 +333,18 @@ export default async function obsidian(pi: ExtensionAPI) {
 			const vault = await resolveVault(loaded.config);
 			const path = dailyLogPath(vault.path, loaded.config.dailyLog, day.date);
 			const text = ensureFrontmatter(params.markdown, day.date, loaded.config.dailyLog?.tags ?? DEFAULTS.tags);
-			await mkdir(dirname(path), { recursive: true });
-			if (params.mode === "append" && existsSync(path)) await appendFile(path, `\n${text.replace(/^---\n[\s\S]*?\n---\n/, "")}`, "utf8");
-			else await writeFile(path, text, "utf8");
+			// Queued with pi's own edit/write on the same file: tool calls of one message run in parallel.
+			await withFileMutationQueue(path, async () => {
+				await mkdir(dirname(path), { recursive: true });
+				if (params.mode === "append" && existsSync(path)) await appendFile(path, `\n${text.replace(/^---\n[\s\S]*?\n---\n/, "")}`, "utf8");
+				else await writeFile(path, text, "utf8");
+			});
+			const mode = params.mode === "append" ? "append" : "replace";
+			const saved = { path, vault: vault.path, relativePath: dailyLogRelativePath(loaded.config.dailyLog, day.date), mode };
 			return {
 				content: [{ type: "text", text: `Saved the daily log for ${day.date} to ${path}` }],
-				details: { path, vault: vault.path, relativePath: dailyLogRelativePath(loaded.config.dailyLog, day.date), mode: params.mode ?? "replace" },
+				structuredContent: saved,
+				details: saved,
 			};
 		},
 	});
@@ -355,14 +381,23 @@ export default async function obsidian(pi: ExtensionAPI) {
 				return;
 			}
 			if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("dim", `daily-log: collecting ${day.date}…`));
+			// Captured once: `ctx.signal` is the running turn's signal and reads as undefined again once
+			// that turn is over, which is exactly when an abort has to be noticed.
+			const signal = ctx.signal;
 			let digest: Digest;
 			try {
-				digest = await collect(ctx, loaded.config, vault, day);
+				digest = await collect(ctx, loaded.config, vault, day, signal);
 			} catch (e) {
 				ctx.ui.notify(`obsidian: collecting evidence failed: ${(e as Error).message}`, "error");
 				return;
 			} finally {
 				if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
+			}
+			if (signal?.aborted) {
+				// Every git call that was still running came back as killed (exit 143 since pi 1.6), so the
+				// digest is missing repositories. Asking for a log of half a day is worse than not asking.
+				ctx.ui.notify(`obsidian: /daily-log ${day.date} cancelled; nothing was sent to the model.`, "info");
+				return;
 			}
 			const summary = summarizeDigest(digest);
 			const digestText = renderDigest(digest, loaded.config.maxDigestChars ?? DEFAULTS.maxDigestChars);
@@ -372,7 +407,10 @@ export default async function obsidian(pi: ExtensionAPI) {
 				return;
 			}
 			if (!digest.repos.length && !digest.sessions.length) {
-				const go = ctx.hasUI ? await ctx.ui.confirm("Nothing found", `No commits or sessions were found for ${day.date}. Ask the model to write a log anyway?`) : false;
+				// A question, not a permission request: terminals with program status (pi 1.6.1) show which.
+				const go = ctx.hasUI
+					? await ctx.ui.confirm("Nothing found", `No commits or sessions were found for ${day.date}. Ask the model to write a log anyway?`, { blockedKind: "question" })
+					: false;
 				if (!go) return;
 			}
 			const prompt = buildPrompt(digest, loaded.config.dailyLog, digestText);

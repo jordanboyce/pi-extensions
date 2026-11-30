@@ -37,6 +37,9 @@ stale answer. Each run has a timeout (`timeoutMs`, default 20 s) and an output c
 (`maxBufferBytes`, default 4 MiB). A timed-out run is reported once and appends nothing; a run
 that overflows the cap keeps the findings it produced and says the list stops early, so a
 checker that floods stdout is never mistaken for a crashed one. Esc during a check cancels it.
+A checker that something else ended with a signal (a crash, or the kernel killing it for memory:
+exit code 128 + the signal number since pi 1.6) is reported as unfinished, with the signal named
+and whatever it found before that, instead of as a clean run with no findings.
 
 ## Commands
 

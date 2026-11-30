@@ -1,10 +1,12 @@
 {
   "name": "pi-extensions",
-  "version": "0.2.0",
-  "description": "Personal collection of pi (pi.dev) extensions: per-repo env switching, notes sync, git context injection, web fetch and search, post-edit diagnostics, screenshot attachments, Obsidian daily log + MCP.",
+  "version": "0.3.0",
+  "description": "Personal collection of pi (pi.dev) extensions: per-repo env switching, notes sync, git context injection, web fetch and search, post-edit diagnostics, screenshot attachments, Obsidian daily log + MCP, LiteLLM/vLLM model gateways.",
   "private": true,
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "license": "MIT",
   "engines": {
     "node": ">=22.18.0"
@@ -17,7 +19,8 @@
       "./extensions/web-tools/index.ts",
       "./extensions/diagnostics/index.ts",
       "./extensions/screenshots/index.ts",
-      "./extensions/obsidian/index.ts"
+      "./extensions/obsidian/index.ts",
+      "./extensions/gateways/index.ts"
     ]
   },
   "scripts": {
@@ -32,9 +35,9 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^1.5.2",
-    "@earendil-works/pi-coding-agent": "^1.5.2",
-    "@earendil-works/pi-tui": "^1.5.2",
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-tui": "^1.7.0",
     "@types/node": "^24.0.0",
     "typebox": "^1.0.0",
     "typescript": "^5.9.0"

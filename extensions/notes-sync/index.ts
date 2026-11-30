@@ -17,7 +17,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { StringEnum } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, withFileMutationQueue, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
 	entryBody,
@@ -39,8 +39,9 @@ import {
 import { sendToJoplin } from "./joplin.ts";
 import { appendToNote, recentEntries } from "./store.ts";
 
+/** Read through pi on every use: `--agent-dir` (pi 1.7) and `PI_CODING_AGENT_DIR` both move it, and pi expands `~`. */
 function agentDir(): string {
-	return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+	return getAgentDir();
 }
 
 interface Loaded {
@@ -126,7 +127,9 @@ export default async function notesSync(pi: ExtensionAPI) {
 		const entry: NoteEntry = { kind, text, title, project, branch, date: new Date() };
 		const path = notePath(loaded.dir, loaded.config, entry);
 		const daily = loaded.config.layout === "daily";
-		await appendToNote(path, fileHeader(entry, loaded.config), formatEntry(entry, loaded.config, !daily));
+		// Tool calls of one assistant message run in parallel: two save_note calls, or one next to an
+		// `edit` of the same note, must not interleave their header check and append.
+		await withFileMutationQueue(path, () => appendToNote(path, fileHeader(entry, loaded.config), formatEntry(entry, loaded.config, !daily)));
 
 		const warnings: string[] = [];
 		if (loaded.config.joplin) {
@@ -262,11 +265,20 @@ export default async function notesSync(pi: ExtensionAPI) {
 				text: Type.String({ description: "The content to record. Be concise but self-contained." }),
 				title: Type.Optional(Type.String({ description: "Optional short title" })),
 			}),
+			outputSchema: Type.Object({
+				path: Type.String({ description: "Note file the entry was appended to" }),
+				kind: Type.String(),
+				warnings: Type.Array(Type.String(), { description: "Non-fatal problems, e.g. Joplin could not be reached" }),
+			}),
+			// Adds to a note in the user's vault (and Joplin's local API when configured): it writes, never
+			// overwrites, and a repeated call adds a second entry.
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 			async execute(_id, params, _signal, _onUpdate, ctx) {
 				const r = await save(ctx.cwd, params.kind as NoteKind, params.text, params.title);
 				const note = r.warnings.length ? ` (${r.warnings.join("; ")})` : "";
 				return {
 					content: [{ type: "text", text: `Saved ${params.kind} to ${basename(r.path)}${note}` }],
+					structuredContent: { path: r.path, kind: String(params.kind), warnings: r.warnings },
 					details: { path: r.path },
 				};
 			},

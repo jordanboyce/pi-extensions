@@ -2,6 +2,65 @@
 
 Pi reads this file after `pi update` and shows the entries newer than the version it last saw.
 
+## [0.3.0] - 2026-11-30
+
+Moves the package onto pi 1.7 and makes it work where the only models are behind a gateway and
+the web is behind a proxy: a LiteLLM proxy with keys that rotate, self-hosted models with a
+static key, a private CA, and a laptop that also leaves that network.
+
+### Added
+
+- **gateways** (new extension): registers LiteLLM proxies and OpenAI-compatible servers (vLLM,
+  Ollama, …) from `gateways.json` as pi providers whose model lists come from the gateway:
+  `/models`, plus LiteLLM's `/model_group/info` (context window, output limit, vision, reasoning,
+  prices) and `/key/info` (key expiry, budget). The catalog is cached, so startup does not wait
+  for an unreachable gateway. Key specs go to pi unchanged, so a `!command` key is run per request
+  and a rotated key needs no restart; an expiring LiteLLM key is announced ahead of time; a 401
+  says how that gateway's key is replaced. `/gateways [status|refresh]` shows route (direct or
+  which proxy), key source, model count and, for a failure, whether it is the key, the proxy, DNS
+  or an untrusted certificate.
+- **env-switch** remembers a forced profile in the session. A profile chosen with
+  `--env-profile`, `PI_ENV_PROFILE` or `/env use` is restored when the session is resumed,
+  reloaded or reopened by a terminal (pi 1.7 program resume starts pi without the original flags
+  and environment), instead of silently falling back to rule matching. `/env reload` goes back to
+  automatic selection.
+- **env-switch** re-reads rotating values: after an HTTP 401/403 from a provider, a profile's
+  `!command` and `file:` values are read again and a changed key is put in place.
+- **web-tools**: `fetch.privateHosts`, host globs that may resolve to private addresses without
+  turning `allowPrivate` on for everything.
+- Tools declare what they are. `web_fetch`, `web_search`, `save_note` and `save_daily_log` have
+  `annotations` (read-only/open-world, or the kind of write) and an `outputSchema` with
+  `structuredContent`, so codemode scripts receive data instead of formatted text. `save_note` and
+  `save_daily_log` write through pi's file mutation queue.
+
+### Changed
+
+- **pi 1.7.0**: dev dependencies pinned to `^1.7.0`. Every extension gets the agent directory
+  from pi's `getAgentDir()`, so `pi --agent-dir <dir>` (1.7) moves these extensions' config files
+  with pi's own, and a `~` in `PI_CODING_AGENT_DIR` expands the same way.
+- **env-switch** applies the profile while the extension loads, not at `session_start`. Pi picks
+  its model in between; a provider whose key comes from the profile used to be dropped at that
+  point, and a resumed session came back on another provider.
+- **env-switch leak guard** covers every tool that is not contained, not only `write`, `edit`,
+  `bash` and `powershell`: extension tools, MCP tools, a `web_search` query, a codemode script.
+  Exempt are `read`/`grep`/`find`/`ls` and tools annotated read-only and closed-world. An `edit`
+  is still searched in its new text only, so a secret can be removed from a file.
+- **diagnostics** reports a checker ended by a signal (a crash, the kernel's OOM killer) as
+  unfinished and names the signal. Pi 1.6 reports such an exit as 128 + the signal number; before
+  that it was 0 and read as "no errors".
+- **obsidian**: a `/daily-log` cancelled with Esc sends nothing to the model (git calls killed by
+  the abort used to leave a half-empty digest that was sent anyway); a repository whose `git log`
+  hits the output cap keeps the commits that arrived whole and is named in the evidence, as is one
+  that timed out. The "Nothing found" dialog reports itself as a question (`blockedKind`, 1.6.1).
+
+### Fixed
+
+- **web-tools**: `web_fetch` refused every URL on a network that resolves public names only at
+  its proxy ("could not resolve …"). A URL that leaves through `HTTPS_PROXY` no longer needs a
+  local DNS answer; literal private addresses, local names and hosts in `NO_PROXY` are still
+  checked.
+- **diagnostics**: `/diagnostics` without an argument printed the usage line instead of the status.
+
 ## [0.2.0] - 2026-11-11
 
 Moves the package onto pi 1.5 and the agentic-coding practices it supports: verify every change,
