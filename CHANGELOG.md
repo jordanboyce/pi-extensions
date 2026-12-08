@@ -2,6 +2,30 @@
 
 Pi reads this file after `pi update` and shows the entries newer than the version it last saw.
 
+## [0.5.0] - 2026-12-08
+
+### Changed
+
+- **pi 1.8.0**: the three pi development dependencies are pinned exactly; pi peers require
+  `>=1.8.0 <2`. Existing gateways, SearXNG, proxy handling, annotations, queued writes, and
+  remembered/rotating environment profiles are preserved.
+- **web-tools**: structured results now include search `count`, fetch `shown`, and
+  `bodyTruncated`, distinguishing the download cap from the display-text cap.
+
+### Fixed
+
+- **obsidian** daily logs collect pi sessions across projects in default storage instead of
+  reading only the current project's session folder. Explicit custom stores remain isolated;
+  narrower SDK wrappers retain current-store-only behavior.
+
+### Added
+
+- Integration coverage for actual structured web output (including SearXNG), daily-log
+  session-store selection, and env-switch nested-call policy hooks.
+- Isolated real-pi startup/new/reload smoke tests for all eight extensions, loaded both as
+  direct entrypoints and through actual local-package installation, without model requests.
+- A source-linked [pi 1.8 upgrade review](docs/pi-1.8-upgrade.md).
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

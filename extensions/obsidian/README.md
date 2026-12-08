@@ -24,6 +24,10 @@ patch, periodic notes) in every session, so "find my note on X and add this" wor
   (`~/.claude/projects`) with activity on that day: project, branch, time span, prompt and
   assistant-message counts, the tools used, the custom title when one was set, and the first few
   prompts you typed (flattened, truncated; subagent sidechains and harness injections skipped).
+  Default pi storage is scanned across projects, not just the current project. An explicit
+  `--session-dir`, `PI_CODING_AGENT_SESSION_DIR`, or `sessionDir` setting restricts collection
+  to that store. SDK hosts that omit pi 1.8's custom-directory getter retain current-store-only
+  collection rather than silently widening access.
 - The **existing note** for that day, if any, so a second run rewrites it as one post instead of
   appending a duplicate.
 - The names of notes in `Clients/` and `Projects/` (configurable), so the post can `[[link]]` them.
