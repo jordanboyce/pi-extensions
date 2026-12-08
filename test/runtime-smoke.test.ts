@@ -50,7 +50,8 @@ for (const mode of ["entrypoints", "package"] as const) {
 		await writeFile(probe, `export default function(pi) {
 			pi.on("session_start", (event, ctx) => pi.appendEntry("smoke-lifecycle", {
 				reason: event.reason,
-				hasCustomDirectoryGetter: typeof ctx.sessionManager.getCustomSessionDir === "function"
+				hasCustomDirectoryGetter: typeof ctx.sessionManager.getCustomSessionDir === "function",
+				toolNames: pi.getAllTools().map((tool) => tool.name)
 			}));
 			pi.registerCommand("smoke-reload", { description: "Test-only reload", handler: async (_args, ctx) => { await ctx.reload(); } });
 		}`);
@@ -109,6 +110,10 @@ for (const mode of ["entrypoints", "package"] as const) {
 				const probes = (entries as { customType?: string; data?: Record<string, unknown> }[]).filter((e) => e.customType === "smoke-lifecycle");
 				assert.ok(probes.some((e) => e.data?.reason === reason), `no ${reason} lifecycle probe: ${JSON.stringify(probes)}`);
 				assert.equal(probes.at(-1)!.data!.hasCustomDirectoryGetter, true, "real extension context must expose the getter used by daily-log");
+				const toolNames = probes.at(-1)!.data!.toolNames as string[];
+				for (const name of ["web_fetch", "web_search", "save_note", "save_daily_log"]) {
+					assert.ok(toolNames.includes(name), `missing registered tool ${name}`);
+				}
 			}
 			await verify("startup");
 			await request("new_session");
