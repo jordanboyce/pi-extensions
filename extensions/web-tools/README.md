@@ -88,8 +88,10 @@ at a SearXNG instance you or your organisation run:
 
 Both tools declare an output schema, so a [codemode](https://pi.dev) script that calls
 `tools.web_search()` or `tools.web_fetch()` gets data instead of the formatted text:
-`{ provider, query, results: [{ title, url, snippet }] }` and
-`{ url, finalUrl, status, contentType, kind, title?, redirects, text, chars, truncated, fullTextPath? }`.
+`{ provider, query, count, results: [{ title, url, snippet }] }` and
+`{ url, finalUrl, status, contentType, kind, title?, redirects, text, chars, shown, truncated, bodyTruncated, fullTextPath? }`.
+The text is bounded by `maxChars`; `bodyTruncated` distinguishes a download-size cap from
+a display-text cap, because even a saved file cannot contain bytes omitted by the download cap.
 A script can search, fetch the top results in parallel and hand the model only the passages that
 matter. Both are annotated read-only and open-world, which is what a permission extension reads
 to decide whether a call needs confirming.

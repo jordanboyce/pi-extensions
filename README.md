@@ -1,7 +1,7 @@
 # pi-extensions
 
 Extensions for the [pi](https://pi.dev) coding agent (`@earendil-works/pi-coding-agent`),
-written against the Pi 1.7 extension API and tested on 1.7.0. They run on Windows, macOS and
+written against the Pi 1.8 extension API and tested on 1.8.0. They run on Windows, macOS and
 Linux, on an open network or behind a corporate proxy with a model gateway.
 
 | Extension | What it does |
@@ -89,7 +89,8 @@ Requires Node 22.18 or newer (the tests run TypeScript directly through Node's t
 
 ```sh
 npm install
-npm run check                     # tsc --noEmit + node --test
+npm run check                     # tsc --noEmit + regression/integration tests
+node --test test/runtime-smoke.test.ts  # isolated real-pi startup/new/reload checks
 pi -e ./extensions/env-switch     # run one extension from source; /reload after edits
 ```
 
@@ -103,9 +104,10 @@ Pi extensions run with your full user permissions. Read anything you add here be
 
 ## Compatibility
 
-Tested against pi 1.7.0 with the dev dependencies pinned to `^1.7.0`; `npm run check` type-checks
-every extension against those exact types, so an API change in pi fails the build rather than a
-session. What depends on a pi version:
+Requires pi `>=1.8.0 <2`, with the three pi development dependencies pinned to exactly `1.8.0`.
+`npm run check` type-checks every extension and runs regression and real-runtime integration tests.
+See the [pi 1.8 upgrade review](docs/pi-1.8-upgrade.md) for the source-backed rationale.
+Individual capabilities depend on these pi versions:
 
 | Needs | For |
 |---|---|
@@ -113,6 +115,9 @@ session. What depends on a pi version:
 | 1.6.0 | Exit codes of signal-ended commands (128 + signal). Older releases report 0, so `diagnostics` cannot tell a checker the kernel killed from a clean run. |
 | 1.6.1 | `after_provider_response` for error responses: the 401 handling in `env-switch` and `gateways`. Also `blockedKind` on dialogs. |
 | 1.7.0 | `--agent-dir`, and terminals that reopen a session (program resume), which is what `env-switch`'s remembered profile is for. |
+
+The daily-log collector uses pi 1.8's custom session-directory getter when exposed by the runtime,
+with a current-store-only fallback for narrower SDK contexts.
 
 ## Adding another extension
 

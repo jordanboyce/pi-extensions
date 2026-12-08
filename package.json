@@ -1,6 +1,6 @@
 {
   "name": "pi-extensions",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Personal collection of pi (pi.dev) extensions: per-repo env switching, notes sync, git context injection, web fetch and search, post-edit diagnostics, screenshot attachments, Obsidian daily log + MCP, LiteLLM/vLLM model gateways.",
   "private": true,
   "type": "module",
@@ -29,15 +29,15 @@
     "check": "npm run typecheck && npm test"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
+    "@earendil-works/pi-ai": ">=1.8.0 <2",
+    "@earendil-works/pi-coding-agent": ">=1.8.0 <2",
+    "@earendil-works/pi-tui": ">=1.8.0 <2",
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^1.7.0",
-    "@earendil-works/pi-coding-agent": "^1.7.0",
-    "@earendil-works/pi-tui": "^1.7.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@types/node": "^24.0.0",
     "typebox": "^1.0.0",
     "typescript": "^5.9.0"

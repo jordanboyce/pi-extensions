@@ -263,12 +263,15 @@ export default async function obsidian(pi: ExtensionAPI) {
 			}
 		};
 		if (sessionsCfg.pi !== false) {
-			let dir = join(agentDir(), "sessions");
-			try {
-				dir = ctx.sessionManager.getSessionDir() || dir;
-			} catch {
-				// older runtimes: fall back to the default location
-			}
+			// getSessionDir() is normally just this project's folder. A daily log spans
+			// projects, but an explicitly configured store must remain isolated.
+			const manager = ctx.sessionManager;
+			// Pi 1.8 implements this getter, but omits it from ReadonlySessionManager's
+			// public type. SDK hosts may supply a narrower wrapper, so detect it and
+			// keep the current store (never widen access) when it is unavailable.
+			const dir = "getCustomSessionDir" in manager && typeof manager.getCustomSessionDir === "function"
+				? manager.getCustomSessionDir() ?? join(agentDir(), "sessions")
+				: manager.getSessionDir();
 			await parse(await candidateSessionFiles(dir, day), parsePiSession);
 		}
 		if (sessionsCfg.claude !== false) {

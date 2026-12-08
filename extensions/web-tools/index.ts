@@ -71,7 +71,9 @@ const fetchOutput = Type.Object({
 	title: Type.Optional(Type.String()),
 	redirects: Type.Integer(),
 	text: Type.String({ description: "Readable text, cut at maxChars" }),
-	chars: Type.Integer({ description: "Length of the full text" }),
+	chars: Type.Integer({ description: "Length of the downloaded readable text" }),
+	shown: Type.Integer({ description: "Characters shown before trimming trailing whitespace" }),
+	bodyTruncated: Type.Boolean({ description: "True when the download limit omitted bytes, including from any saved file" }),
 	truncated: Type.Boolean({ description: "True when text is cut or the download hit the size limit" }),
 	fullTextPath: Type.Optional(Type.String({ description: "File holding the full text when it was cut" })),
 });
@@ -79,6 +81,7 @@ const fetchOutput = Type.Object({
 const searchOutput = Type.Object({
 	provider: Type.String(),
 	query: Type.String(),
+	count: Type.Integer(),
 	results: Type.Array(Type.Object({ title: Type.String(), url: Type.String(), snippet: Type.String() })),
 });
 
@@ -133,6 +136,8 @@ export default function webTools(pi: ExtensionAPI) {
 					redirects: page.redirects,
 					text: body.text,
 					chars: body.total,
+					shown: body.shown,
+					bodyTruncated: page.bodyTruncated,
 					truncated,
 					...(fullTextPath ? { fullTextPath } : {}),
 				},
@@ -182,7 +187,7 @@ export default function webTools(pi: ExtensionAPI) {
 			});
 			return {
 				content: [{ type: "text", text: formatSearchResults(params.query, results, resolved.provider) }],
-				structuredContent: { provider: resolved.provider, query: params.query, results: results.map((r) => ({ title: r.title, url: r.url, snippet: r.snippet })) },
+				structuredContent: { provider: resolved.provider, query: params.query, count: results.length, results: results.map((r) => ({ title: r.title, url: r.url, snippet: r.snippet })) },
 				details: { provider: resolved.provider, query: params.query, count: results.length, results },
 			};
 		},
