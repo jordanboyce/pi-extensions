@@ -22,6 +22,7 @@ import {
 	guardMatch,
 	hasDynamicValues,
 	MEMORY_ENTRY,
+	mergeReresolved,
 	normalizeRemoteUrl,
 	parsePin,
 	PROVIDER_ENV,
@@ -142,17 +143,17 @@ export default async function envSwitch(pi: ExtensionAPI) {
 	 * to earlier take part in the selection; `/env reload` leaves it out, which is how a session
 	 * goes back to automatic selection.
 	 */
-	async function activate(ctx: ExtensionContext, manual?: string, fromSession = false): Promise<void> {
+	async function activate(ctx: ExtensionContext, manual?: string, fromSession = false): Promise<boolean> {
 		// Validate before touching anything, so a typo in `/env use` or a broken config keeps the working profile.
 		const loaded = await loadConfig();
 		if (loaded.error) {
 			ctx.ui.notify(`env-switch: ${loaded.error}`, "error");
-			return;
+			return false;
 		}
 		if (manual && !loaded.config?.profiles[manual]) {
 			const known = Object.keys(loaded.config?.profiles ?? {}).join(", ") || "(none)";
 			ctx.ui.notify(`env-switch: unknown profile "${manual}". Known: ${known}`, "error");
-			return;
+			return false;
 		}
 		config = loaded.config;
 		const reuse = early;
@@ -186,10 +187,10 @@ export default async function envSwitch(pi: ExtensionAPI) {
 		} else if (pinned || (typeof flag === "string" && flag)) {
 			ctx.ui.notify(`env-switch: a profile was requested but ${configPath()} does not exist`, "warning");
 		}
-		if (!selection) return;
+		if (!selection) return true;
 		if (!config) {
 			ctx.ui.notify(`env-switch: no config at ${configPath()}`, "warning");
-			return;
+			return false;
 		}
 
 		let resolved: ResolvedProfile;
@@ -202,7 +203,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 				resolved = await resolveProfile(selection.name, config, deps(baseEnv));
 			} catch (e) {
 				ctx.ui.notify(`env-switch: ${(e as Error).message}`, "error");
-				return;
+				return false;
 			}
 		}
 
@@ -223,6 +224,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 		}
 		if (resolved.profile.warn) ctx.ui.notify(`env-switch: ${resolved.name}: ${resolved.profile.warn}`, "warning");
 		await warnIfShadowed(ctx, resolved);
+		return true;
 	}
 
 	/**
@@ -297,14 +299,18 @@ export default async function envSwitch(pi: ExtensionAPI) {
 			return;
 		}
 		if (current?.resolved !== before) return; // the profile was switched while the values were read
-		const changed = changedValues(before.values, after.values);
+		const merged = mergeReresolved(before, after);
+		if (after.errors.length) {
+			ctx.ui.notify(`env-switch: ${before.name}: could not re-read rotating values after HTTP ${event.status}\n  ${after.errors.join("\n  ")}`, "warning");
+		}
+		const changed = changedValues(before.values, merged.values);
 		if (!changed.length) return;
 		applier.restore();
-		applier.apply(after.values, after.profile.unset);
-		current = { selection, resolved: after, secrets: secretsOf(after) };
+		applier.apply(merged.values, merged.profile.unset);
+		current = { selection, resolved: merged, secrets: secretsOf(merged) };
 		// Other extensions that would tell the user to replace this key (gateways) can stay quiet.
-		pi.events.emit("env-switch:changed", { profile: after.name, names: changed });
-		ctx.ui.notify(`env-switch: ${after.name}: ${changed.join(", ")} changed since the profile was activated; the new value${changed.length === 1 ? " is" : "s are"} in place after an HTTP ${event.status}. Send the prompt again.`, "info");
+		pi.events.emit("env-switch:changed", { profile: merged.name, names: changed });
+		ctx.ui.notify(`env-switch: ${merged.name}: ${changed.join(", ")} changed since the profile was activated; the new value${changed.length === 1 ? " is" : "s are"} in place after an HTTP ${event.status}. Send the prompt again.`, "info");
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
@@ -441,8 +447,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 						ctx.ui.notify("Usage: /env use <profile>", "warning");
 						return;
 					}
-					await activate(ctx, name);
-					ctx.ui.notify(describe(), "info");
+					if (await activate(ctx, name)) ctx.ui.notify(describe(), "info");
 					return;
 				}
 				case "off":
@@ -451,8 +456,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 					return;
 				case "reload":
 					// Re-selects by flag, variable, pin and rules; a profile restored from the session is dropped.
-					await activate(ctx);
-					ctx.ui.notify(describe(), "info");
+					if (await activate(ctx)) ctx.ui.notify(describe(), "info");
 					return;
 				default:
 					ctx.ui.notify("Usage: /env [status|list|use <name>|off|reload]", "warning");

@@ -213,7 +213,7 @@ export default async function notesSync(pi: ExtensionAPI) {
 					// Inside a vault, hand the file to Obsidian itself (it registers the obsidian:// scheme);
 					// otherwise the OS default app for .md gets it. The file may not exist yet: create it so the
 					// target opens instead of erroring.
-					await appendToNote(path, fileHeader(probe, loaded.config), "");
+					await withFileMutationQueue(path, () => appendToNote(path, fileHeader(probe, loaded.config), ""));
 					const target = loaded.vault ? `obsidian://open?path=${encodeURIComponent(path)}` : path;
 					const [cmd, argv]: [string, string[]] =
 						process.platform === "win32" ? ["explorer.exe", [target]] : process.platform === "darwin" ? ["open", [target]] : ["xdg-open", [target]];

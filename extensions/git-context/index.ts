@@ -48,9 +48,9 @@ export default function gitContext(pi: ExtensionAPI) {
 	let enabled = true;
 	let rendered: string | undefined;
 
-	function runner(cwd: string): Git {
+	function runner(cwd: string, signal?: AbortSignal): Git {
 		return async (args) => {
-			const r = await pi.exec("git", ["--no-pager", "--no-optional-locks", "-c", "core.quotepath=false", ...args], { cwd, timeout: 8000, maxBuffer: GIT_MAX_BUFFER });
+			const r = await pi.exec("git", ["--no-pager", "--no-optional-locks", "-c", "core.quotepath=false", ...args], { cwd, timeout: 8000, maxBuffer: GIT_MAX_BUFFER, signal });
 			// A capped run still starts with whole lines, which is all the snapshot parses, so a huge
 			// repository degrades to a shorter summary instead of "no git data here".
 			return { stdout: r.stdout, code: r.truncated ? 0 : r.code };
@@ -59,8 +59,10 @@ export default function gitContext(pi: ExtensionAPI) {
 
 	/** Collect + render. Returns the text, or undefined outside a git repository. */
 	async function refresh(ctx: ExtensionContext): Promise<string | undefined> {
+		const signal = ctx.signal;
 		try {
-			const snap = await collectSnapshot({ git: runner(ctx.cwd), exists: existsSync }, config);
+			const snap = await collectSnapshot({ git: runner(ctx.cwd, signal), exists: existsSync }, config);
+			if (signal?.aborted) return rendered;
 			if (!snap) {
 				rendered = undefined;
 				if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
@@ -70,6 +72,7 @@ export default function gitContext(pi: ExtensionAPI) {
 			if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("dim", statusSummary(snap)));
 			return rendered;
 		} catch (e) {
+			if (signal?.aborted) return rendered;
 			rendered = undefined;
 			ctx.ui.notify(`git-context: ${(e as Error).message}`, "warning");
 			return undefined;
@@ -81,7 +84,11 @@ export default function gitContext(pi: ExtensionAPI) {
 		config = loaded.config;
 		if (loaded.error) ctx.ui.notify(`git-context: ${loaded.error} (using defaults)`, "warning");
 		enabled = config.enabled !== false && process.env.PI_GIT_CONTEXT?.toLowerCase() !== "off";
-		if (!enabled) return;
+		if (!enabled) {
+			rendered = undefined;
+			if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
+			return;
+		}
 		await refresh(ctx);
 	});
 

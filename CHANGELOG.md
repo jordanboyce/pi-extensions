@@ -2,6 +2,37 @@
 
 Pi reads this file after `pi update` and shows the entries newer than the version it last saw.
 
+## [0.6.0] - 2026-12-10
+
+### Added
+
+- **patch** (new extension): `/patch` lets you select a `.patch` or `.diff` file from anywhere on
+  your system (recent patches from configurable search folders such as a Claude Desktop scratch
+  area, an interactive directory browser, or a typed/dragged path), inspect touched files and
+  safety warnings, dry-run `git apply`, and apply it to the current repo root with `git apply`,
+  `--index`, `git am --3way`, `--ignore-whitespace`, `--3way`, `--reject`, or agent-assisted
+  conflict resolution.
+
+### Fixed
+
+- **env-switch**: transient `!command` / `file:` failures during a 401/403 re-resolve no longer
+  wipe the active profile's previous working values or drop them from secret tracking; `/env use`
+  and `/env reload` no longer print a stale profile summary after an activation error.
+- **diagnostics**: Esc cancellation now aborts running checkers by forwarding the captured
+  `ctx.signal` to `pi.exec`, and per-session missing-binary/notice caches reset on `session_start`.
+- **gateways**: serialized in-process catalog cache writes with unique temp filenames to eliminate
+  concurrent refresh races; `/gateways refresh` now honours Esc cancellation.
+- **web-tools**: unsupported binary content types are rejected before downloading up to `maxBytes`,
+  redirect bodies are cancelled to avoid socket leaks, `TOKEN.lastIndex` resets cleanly before HTML
+  parsing, and `web_search` handles body-read timeouts and cancellations cleanly.
+- **notes-sync**: `/notes open` wraps file creation in `withFileMutationQueue`, and Joplin loopback
+  requests have a 10 s timeout.
+
+### Changed
+
+- **git-context**: independent read-only git snapshot commands now run in parallel, `refresh`
+  forwards `ctx.signal`, and disabling on reload clears stale footer status.
+
 ## [0.5.0] - 2026-12-08
 
 ### Changed

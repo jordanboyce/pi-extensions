@@ -228,7 +228,7 @@ export default async function obsidian(pi: ExtensionAPI) {
 			git: async (dir, args) => {
 				// A day of commits is bounded by the date filters, but a large monorepo still prints a
 				// lot; the cap keeps that inside pi and lets Esc cancel the whole collection.
-				const r = await pi.exec("git", args, { cwd: dir, timeout: 20_000, maxBuffer: GIT_MAX_BUFFER, signal });
+				const r = await pi.exec("git", args, { cwd: dir, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, signal });
 				if (r.truncated) {
 					// Keep the commits that arrived whole and say the rest is missing, instead of dropping the
 					// busiest repository of the day from the log.

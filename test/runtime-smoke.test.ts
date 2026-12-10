@@ -12,7 +12,7 @@ const piRoot = resolve(dirname(fileURLToPath(import.meta.resolve("@earendil-work
 const manifest = JSON.parse(await readFile(join(piRoot, "package.json"), "utf8"));
 const cli = join(piRoot, manifest.bin.pi);
 const packageManifest = JSON.parse(await readFile(join(repo, "package.json"), "utf8"));
-const expected = ["env", "note", "decision", "arch", "todo", "notes", "git-context", "diagnostics", "screenshot", "paste-image", "daily-log", "obsidian", "gateways"];
+const expected = ["env", "note", "decision", "arch", "todo", "notes", "git-context", "diagnostics", "screenshot", "paste-image", "daily-log", "obsidian", "gateways", "patch"];
 
 interface RecordLine { type: string; id?: string; success?: boolean; data?: Record<string, unknown>; [key: string]: unknown }
 

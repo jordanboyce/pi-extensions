@@ -6,11 +6,13 @@
 
 import type { JoplinConfig } from "./format.ts";
 
-type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{
+type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
 	ok: boolean;
 	status: number;
 	json(): Promise<unknown>;
 }>;
+
+const JOPLIN_TIMEOUT_MS = 10_000;
 
 interface Page<T> {
 	items: T[];
@@ -49,6 +51,7 @@ export async function sendToJoplin(
 			method,
 			headers: body === undefined ? undefined : { "Content-Type": "application/json" },
 			body: body === undefined ? undefined : JSON.stringify(body),
+			signal: AbortSignal.timeout(JOPLIN_TIMEOUT_MS),
 		});
 		if (!res.ok) throw new Error(`Joplin ${method} ${path.split("?")[0]} -> HTTP ${res.status}`);
 		return (await res.json()) as T;

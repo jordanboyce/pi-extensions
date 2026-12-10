@@ -16,8 +16,9 @@
  * Config: ~/.pi/agent/gateways.json  -  see catalog.ts GatewaysConfig.
  */
 
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import {
@@ -139,20 +140,30 @@ export default async function gateways(pi: ExtensionAPI) {
 
 	const keyDeps = { env: process.env, run: runCommand };
 
-	async function saveCache(): Promise<void> {
-		try {
-			// Other pi processes write this file too: merge with what is on disk, then replace it in one step.
-			const disk = await loadCache();
-			const failed = Object.fromEntries(Object.entries({ ...disk.failed, ...cache.failed }).filter(([id]) => states.has(id) && !states.get(id)!.live));
-			cache = { catalogs: { ...disk.catalogs, ...cache.catalogs }, failed };
-			const file = cachePath();
-			await mkdir(dirname(file), { recursive: true });
-			const tmp = `${file}.${process.pid}.tmp`;
-			await writeFile(tmp, `${JSON.stringify(cache, null, "\t")}\n`, "utf8");
-			await rename(tmp, file);
-		} catch {
-			// The cache only saves a round trip at the next start.
-		}
+	let cacheWrite: Promise<void> = Promise.resolve();
+
+	function saveCache(): Promise<void> {
+		// Concurrent gateway refreshes in the same process must not race on the same temp file or
+		// overwrite each other's disk merge; serialize writes in-process and use a unique temp path.
+		const next = cacheWrite.then(async () => {
+			let tmp: string | undefined;
+			try {
+				const disk = await loadCache();
+				const failed = Object.fromEntries(Object.entries({ ...disk.failed, ...cache.failed }).filter(([id]) => states.has(id) && !states.get(id)!.live));
+				cache = { catalogs: { ...disk.catalogs, ...cache.catalogs }, failed };
+				const file = cachePath();
+				await mkdir(dirname(file), { recursive: true });
+				tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+				await writeFile(tmp, `${JSON.stringify(cache, null, "\t")}\n`, "utf8");
+				await rename(tmp, file);
+				tmp = undefined;
+			} catch {
+				// The cache only saves a round trip at the next start.
+				if (tmp) await rm(tmp, { force: true }).catch(() => undefined);
+			}
+		});
+		cacheWrite = next;
+		return next;
 	}
 
 	/**
@@ -403,6 +414,7 @@ export default async function gateways(pi: ExtensionAPI) {
 				return;
 			}
 			if (sub === "refresh") {
+				const signal = ctx.signal;
 				await Promise.all(
 					[...states.values()].map(async (state) => {
 						if (!state.baseUrl) return;
@@ -414,7 +426,7 @@ export default async function gateways(pi: ExtensionAPI) {
 						} catch {
 							key = undefined;
 						}
-						if (await refresh(state, { key, timeoutMs })) {
+						if (await refresh(state, { key, signal, timeoutMs })) {
 							try {
 								pi.registerProvider(state.id, providerConfig(state)); // publishes the new list at once
 							} catch (e) {
@@ -423,6 +435,10 @@ export default async function gateways(pi: ExtensionAPI) {
 						}
 					}),
 				);
+				if (signal?.aborted) {
+					ctx.ui.notify("gateways: refresh cancelled.", "info");
+					return;
+				}
 				for (const state of states.values()) state.expiryNoticed = false;
 			}
 			const failed = [...states.values()].some((s) => s.error || s.keyRejected);

@@ -506,6 +506,7 @@ export async function fetchPage(rawUrl: string, cfg: FetchConfig, deps: FetchDep
 		}
 		if (REDIRECT_STATUSES.has(res.status)) {
 			const location = res.headers.get("location");
+			await (res.body as { cancel?: () => Promise<void> } | null)?.cancel?.().catch(() => undefined);
 			if (!location) throw new Error(`HTTP ${res.status} from ${url.href} without a Location header`);
 			if (++redirects > MAX_REDIRECTS) throw new Error(`too many redirects (more than ${MAX_REDIRECTS}) starting from ${rawUrl}`);
 			let next: string;
@@ -524,11 +525,16 @@ export async function fetchPage(rawUrl: string, cfg: FetchConfig, deps: FetchDep
 			const snippet = decodeBody(bytes, contentType, "text").replace(/\s+/g, " ").trim().slice(0, 300);
 			throw new Error(`HTTP ${res.status} from ${url.href}${snippet ? `: ${snippet}` : ""}`);
 		}
+		const declaredType = mediaType(contentType);
+		if (declaredType !== "" && declaredType !== "text/plain" && !classifyContent(contentType, "")) {
+			await (res.body as { cancel?: () => Promise<void> } | null)?.cancel?.().catch(() => undefined);
+			throw new Error(`unsupported content type "${declaredType}" at ${url.href}; web_fetch handles HTML, Markdown, plain text and JSON`);
+		}
 		const { bytes, truncated } = await readCapped(res, maxBytes);
 		const sample = new TextDecoder("latin1").decode(bytes.subarray(0, 512));
 		const kind = classifyContent(contentType, sample);
 		if (!kind) {
-			throw new Error(`unsupported content type "${mediaType(contentType) || "unknown"}" at ${url.href}; web_fetch handles HTML, Markdown, plain text and JSON`);
+			throw new Error(`unsupported content type "${declaredType || "unknown"}" at ${url.href}; web_fetch handles HTML, Markdown, plain text and JSON`);
 		}
 		const raw = decodeBody(bytes, contentType, kind);
 		let text = raw;
@@ -757,6 +763,7 @@ export function htmlToMarkdown(html: string, baseUrl?: string): Converted {
 		}
 	};
 
+	TOKEN.lastIndex = 0;
 	for (let m = TOKEN.exec(body); m; m = TOKEN.exec(body)) {
 		const token = m[0];
 		if (token === "<") {
@@ -1152,17 +1159,22 @@ export async function searchWeb(query: string, count: number | undefined, cfg: S
 		throw new Error(`web_search with the ${resolved.provider} provider needs "search.endpoint" in ~/.pi/agent/web-tools.json: the URL of your instance.`);
 	}
 	const wanted = Math.min(Math.max(1, Math.floor(count ?? resolved.count)), MAX_SEARCH_COUNT);
-	const signals = [AbortSignal.timeout(deps.timeoutMs ?? FETCH_DEFAULTS.timeoutMs)];
+	const timeoutMs = deps.timeoutMs ?? FETCH_DEFAULTS.timeoutMs;
+	const signals = [AbortSignal.timeout(timeoutMs)];
 	if (deps.signal) signals.push(deps.signal);
-	const req = buildSearchRequest(resolved.provider, resolved.endpoint, apiKey, q, wanted, AbortSignal.any(signals), cfg?.params);
+	const signal = AbortSignal.any(signals);
+	const req = buildSearchRequest(resolved.provider, resolved.endpoint, apiKey, q, wanted, signal, cfg?.params);
 	let res: FetchResponseLike;
+	let text: string;
 	try {
 		res = await deps.fetch(req.url, req.init);
+		text = await res.text();
 	} catch (e) {
-		if (deps.signal?.aborted) throw new Error("search cancelled");
+		if (signal.aborted) {
+			throw new Error(deps.signal?.aborted ? "search cancelled" : `${resolved.provider} search API timed out after ${timeoutMs} ms`);
+		}
 		throw new Error(`could not reach ${resolved.provider} search API: ${errorMessage(e)}`);
 	}
-	const text = await res.text();
 	if (!res.ok) {
 		const hint =
 			resolved.provider === "searxng" && res.status === 403

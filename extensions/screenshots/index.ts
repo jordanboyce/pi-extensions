@@ -157,6 +157,7 @@ export default function screenshots(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		noticed.clear();
 		const loaded = await loadConfig();
 		config = loaded.config;
 		if (loaded.error && ctx.hasUI) ctx.ui.notify(`screenshots: ${loaded.error} (using defaults)`, "warning");

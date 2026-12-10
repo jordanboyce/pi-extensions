@@ -287,6 +287,21 @@ export function changedValues(before: Record<string, string>, after: Record<stri
 	return [...names].filter((name) => before[name] !== after[name]).sort();
 }
 
+/**
+ * Combines a re-resolution after a 401/403 with the previously active values: any key still
+ * declared by the profile that failed to re-resolve keeps its previous value so a transient
+ * command/file failure never wipes an active key or drops it from secret tracking.
+ */
+export function mergeReresolved(before: ResolvedProfile, after: ResolvedProfile): ResolvedProfile {
+	if (!after.errors.length) return after;
+	const values: Record<string, string> = { ...after.values };
+	const declared = after.profile.env ?? {};
+	for (const [key, prev] of Object.entries(before.values)) {
+		if (!(key in values) && key in declared) values[key] = prev;
+	}
+	return { ...after, values };
+}
+
 // ---------------------------------------------------------------------------
 // Apply / restore
 // ---------------------------------------------------------------------------

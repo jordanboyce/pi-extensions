@@ -8,6 +8,7 @@ import {
 	hasDynamicValues,
 	isContained,
 	MEMORY_ENTRY,
+	mergeReresolved,
 	rememberedProfile,
 	selectProfile,
 	toolTexts,
@@ -124,5 +125,19 @@ describe("values that rotate", () => {
 		applier.apply({ KEY: "profile", NEW: "n" }, ["DROP"]);
 		assert.deepEqual(applier.baseEnv(), { KEEP: "1", KEY: "original", DROP: "x" });
 		assert.deepEqual(env, { KEEP: "1", KEY: "profile", NEW: "n" }, "the live environment is untouched");
+	});
+
+	it("keeps previous values when re-resolution partially or fully fails", () => {
+		const profile = { env: { KEY_A: "!get-a", KEY_B: "!get-b" } };
+		const before = { name: "work", profile, values: { KEY_A: "old-a-12345", KEY_B: "old-b-12345" }, errors: [] };
+		const totalFail = { name: "work", profile, values: {}, errors: ["KEY_A: command exited 1", "KEY_B: command exited 1"] };
+		const mergedFail = mergeReresolved(before, totalFail);
+		assert.deepEqual(mergedFail.values, before.values);
+		assert.deepEqual(changedValues(before.values, mergedFail.values), []);
+
+		const partialFail = { name: "work", profile, values: { KEY_A: "new-a-99999" }, errors: ["KEY_B: command exited 1"] };
+		const mergedPartial = mergeReresolved(before, partialFail);
+		assert.deepEqual(mergedPartial.values, { KEY_A: "new-a-99999", KEY_B: "old-b-12345" });
+		assert.deepEqual(changedValues(before.values, mergedPartial.values), ["KEY_A"]);
 	});
 });

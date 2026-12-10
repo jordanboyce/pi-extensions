@@ -130,10 +130,13 @@ export default function diagnostics(pi: ExtensionAPI) {
 			const args = [...resolved.args, ...plan.argv.slice(1)];
 			const timeout = plan.timeoutMs ?? config.timeoutMs;
 			const key = [plan.root, resolved.command, ...args].join("\u0000");
+			// Capture ctx.signal before awaiting: pi clears ctx.signal once the turn ends, which is
+			// when we need to know Esc cancelled the checker.
+			const signal = ctx.signal;
 			// maxBuffer keeps a pathological run from buffering hundreds of MiB inside pi, and makes
 			// the overflow visible as `truncated` instead of as a checker that "failed".
-			const result = await coalescer.run(key, () => pi.exec(resolved.command, args, { cwd: plan.root, timeout, maxBuffer: config.maxBufferBytes }));
-			const run = classifyExec(result, ctx.signal?.aborted ?? false, platform);
+			const result = await coalescer.run(key, () => pi.exec(resolved.command, args, { cwd: plan.root, timeout, maxBuffer: config.maxBufferBytes, signal }));
+			const run = classifyExec(result, signal?.aborted ?? false, platform);
 			if (run.kind === "cancelled") return undefined;
 			if (run.kind === "timeout") {
 				notifyOnce(ctx, `timeout:${plan.name}`, `${plan.name} took longer than ${Math.round(timeout / 1000)} s and was stopped; raise "timeoutMs" in ${configPath()} if the project is large.`);
@@ -170,6 +173,8 @@ export default function diagnostics(pi: ExtensionAPI) {
 		const loaded = await loadConfig();
 		config = loaded.config;
 		coalescer = new Coalescer(config.debounceMs);
+		missing.clear();
+		noticed.clear();
 		if (loaded.error) ctx.ui.notify(`diagnostics: ${loaded.error} (using defaults)`, "warning");
 		enabled = config.enabled && process.env.PI_DIAGNOSTICS?.toLowerCase() !== "off";
 		last = undefined;

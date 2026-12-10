@@ -14,6 +14,7 @@ Linux, on an open network or behind a corporate proxy with a model gateway.
 | [`screenshots`](extensions/screenshots/README.md) | Attaches image paths in a prompt (Alt+V pastes, drag-and-drop, typed paths) as real images when you send. `/screenshot` adds your newest Win+Shift+S / Cmd+Shift+4 capture, and `/paste-image` adds the clipboard image. |
 | [`obsidian`](extensions/obsidian/README.md) | `/daily-log` (today, yesterday or a date) turns the day's git commits (every repo under your roots) and pi/Claude Code sessions into a blog-style daily log the model writes into your vault; `/obsidian status` / `/obsidian open`. Also registers Docker Desktop's `obsidian` MCP server with pi. |
 | [`gateways`](extensions/gateways/README.md) | Registers LiteLLM proxies and self-hosted OpenAI-compatible servers (vLLM, Ollama, …) as pi providers with model lists read from the gateway: context windows, vision and reasoning support, key expiry. Handles rotating keys, caches the catalog for when you are off the network, and `/gateways` says whether a failure is the key, the proxy, DNS or a certificate. |
+| [`patch`](extensions/patch/README.md) | `/patch` lets you pick a `.patch` / `.diff` file from your system (recent patches from configurable search folders, an interactive directory browser, or a typed/dragged path), previews files and safety warnings, dry-runs `git apply`, and applies it to the current repo (with `--index`, `git am`, `--ignore-whitespace`, `--3way`, `--reject`, or handing conflicts to pi). |
 
 ## Install
 
@@ -57,6 +58,7 @@ to pi's own settings:
 ├── screenshots.json      # screenshots: attach limits, screenshot folders
 ├── obsidian.json         # obsidian: vault, daily-log path, git roots, sessions, MCP
 ├── gateways.json         # gateways: LiteLLM / self-hosted model endpoints and how their keys are read
+├── patch.json            # patch: search folders (e.g. Claude scratch dir), scan depth, size limits
 └── extensions/           # drop-in single-folder installs
 ```
 
@@ -97,7 +99,7 @@ pi -e ./extensions/env-switch     # run one extension from source; /reload after
 Pi loads TypeScript directly (via `jiti`), so there is no build step. Tests cover the pure logic
 of each extension (matching, redaction, formatting, snapshot parsing against a real temp git
 repo, a mock Joplin server, a local HTTP server for web fetch/search). Keep each extension's pure
-module (`profiles.ts`, `format.ts`, `snapshot.ts`, `core.ts`, `web.ts`, `checkers.ts`, `attach.ts`, `digest.ts`, `catalog.ts`) free of pi imports so
+module (`profiles.ts`, `format.ts`, `snapshot.ts`, `web.ts`, `checkers.ts`, `attach.ts`, `digest.ts`, `catalog.ts`, `patch.ts`) free of pi imports so
 they stay testable under plain `node --test`.
 
 Pi extensions run with your full user permissions. Read anything you add here before loading it.

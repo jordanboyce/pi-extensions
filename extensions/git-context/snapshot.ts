@@ -180,12 +180,21 @@ export async function collectSnapshot(deps: CollectDeps, config: GitContextConfi
 	const root = (await out(git, ["rev-parse", "--show-toplevel"]))?.trim();
 	if (!root) return undefined;
 
-	const statusOut = (await out(git, ["status", "--porcelain=v1", "--branch"])) ?? "";
-	const status = parseStatus(statusOut);
-
 	const nCommits = config.commits ?? DEFAULTS.commits;
 	const nBranch = config.branchCommits ?? DEFAULTS.branchCommits;
-	const commits = nCommits > 0 ? parseLog((await out(git, ["log", `-n${nCommits}`, LOG_FORMAT])) ?? "") : [];
+	const stat = async (args: string[]) => ((await out(git, ["diff", "--stat=100", "--no-color", ...args])) ?? "").split(/\r?\n/).filter(Boolean);
+
+	const [statusOut, commitsOut, gitDirRaw, stashOut, unstagedStat, stagedStat] = await Promise.all([
+		out(git, ["status", "--porcelain=v1", "--branch"]),
+		nCommits > 0 ? out(git, ["log", `-n${nCommits}`, LOG_FORMAT]) : Promise.resolve(undefined),
+		out(git, ["rev-parse", "--absolute-git-dir"]),
+		out(git, ["stash", "list"]),
+		stat([]),
+		stat(["--cached"]),
+	]);
+
+	const status = parseStatus(statusOut ?? "");
+	const commits = nCommits > 0 ? parseLog(commitsOut ?? "") : [];
 
 	let base: string | undefined;
 	let branchCommits: Commit[] = [];
@@ -193,12 +202,16 @@ export async function collectSnapshot(deps: CollectDeps, config: GitContextConfi
 	if (!status.detached && nBranch > 0) {
 		base = await detectBase(git, status.branch);
 		if (base) {
-			branchCommitTotal = Number((await out(git, ["rev-list", "--count", `${base}..HEAD`]))?.trim() ?? 0);
-			if (branchCommitTotal > 0) branchCommits = parseLog((await out(git, ["log", `-n${nBranch}`, LOG_FORMAT, `${base}..HEAD`])) ?? "");
+			const [countOut, branchLogOut] = await Promise.all([
+				out(git, ["rev-list", "--count", `${base}..HEAD`]),
+				out(git, ["log", `-n${nBranch}`, LOG_FORMAT, `${base}..HEAD`]),
+			]);
+			branchCommitTotal = Number(countOut?.trim() ?? 0);
+			if (branchCommitTotal > 0) branchCommits = parseLog(branchLogOut ?? "");
 		}
 	}
 
-	const gitDir = (await out(git, ["rev-parse", "--absolute-git-dir"]))?.trim();
+	const gitDir = gitDirRaw?.trim();
 	const inProgress: string[] = [];
 	if (gitDir) {
 		const marks: Array<[string, string]> = [
@@ -214,20 +227,17 @@ export async function collectSnapshot(deps: CollectDeps, config: GitContextConfi
 		}
 	}
 
-	const stashOut = (await out(git, ["stash", "list"])) ?? "";
-	const stat = async (args: string[]) => ((await out(git, ["diff", "--stat=100", "--no-color", ...args])) ?? "").split(/\r?\n/).filter(Boolean);
-
 	return {
 		repoName: root.replace(/\\/g, "/").split("/").filter(Boolean).pop() ?? root,
 		...status,
 		inProgress,
-		stashes: stashOut.split(/\r?\n/).filter(Boolean).length,
+		stashes: (stashOut ?? "").split(/\r?\n/).filter(Boolean).length,
 		commits,
 		base,
 		branchCommits,
 		branchCommitTotal,
-		unstagedStat: await stat([]),
-		stagedStat: await stat(["--cached"]),
+		unstagedStat,
+		stagedStat,
 		takenAt: (deps.now ?? (() => new Date()))(),
 	};
 }

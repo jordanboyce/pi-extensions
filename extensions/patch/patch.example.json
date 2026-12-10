@@ -1,0 +1,10 @@
+{
+  "searchDirs": [
+    "~/Downloads",
+    "~/Desktop"
+  ],
+  "maxDepth": 2,
+  "maxFiles": 25,
+  "maxBytes": 10485760,
+  "extensions": [".patch", ".diff"]
+}
