@@ -76,7 +76,9 @@ export interface FindOptions {
 // An image extension ending a token: followed by the end of the line, whitespace, a closing quote
 // or bracket, or sentence punctuation.
 const EXT_END = /\.(?:png|jpe?g|gif|webp)(?=$|[\s"'`)\]>,;!?]|[.:](?:\s|$))/gi;
-const TOKEN_START = /[\s"'`(<[@]/;
+const BOUNDARY_BEFORE = /[\s"'`(<[@]/;
+/** Characters that cannot start a path token; `@` is allowed so real `@`-prefixed directories (pi 1.11+) match before falling back to `@`-stripped references. */
+const SKIP_START = /[\s"'`(<[]/;
 const QUOTES = new Set(['"', "'", "`"]);
 const MAX_PATH_LENGTH = 1024;
 
@@ -124,8 +126,8 @@ function longestExisting(
 	P: typeof posix,
 ): { start: number; end: number; written: string; path: string } | undefined {
 	for (let s = Math.max(floor, extEnd - MAX_PATH_LENGTH); s < extStart; s++) {
-		if (s > 0 && !TOKEN_START.test(line[s - 1]!)) continue;
-		if (TOKEN_START.test(line[s]!)) continue;
+		if (s > 0 && !BOUNDARY_BEFORE.test(line[s - 1]!)) continue;
+		if (SKIP_START.test(line[s]!)) continue;
 		const raw = line.slice(s, extEnd);
 		if (raw.includes("://")) continue;
 		const variants = opts.platform === "win32" || !raw.includes("\\") ? [raw] : [raw.replace(/\\(.)/g, "$1"), raw];

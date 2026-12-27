@@ -200,8 +200,11 @@ export default async function gateways(pi: ExtensionAPI) {
 		}
 	}
 
+	const shutdownController = new AbortController();
+
 	function providerConfig(state: State): ProviderConfig {
 		const { gw } = state;
+		const defaultModel = gw.defaultModel?.trim() || undefined;
 		return {
 			name: gw.name ?? state.id,
 			baseUrl: state.baseUrl!,
@@ -209,8 +212,12 @@ export default async function gateways(pi: ExtensionAPI) {
 			// rotated key is picked up without a restart. Without one, the key comes from /login.
 			...(gw.apiKey ? { apiKey: gw.apiKey } : {}),
 			api: gw.api ?? "openai-completions",
+			...(gw.authHeader !== undefined ? { authHeader: gw.authHeader } : {}),
 			...(gw.headers ? { headers: gw.headers } : {}),
-			models: toModelDefinitions(gw, state.discovery) as ProviderConfig["models"],
+			models: toModelDefinitions(gw, state.discovery, process.env) as ProviderConfig["models"],
+			// Only attach getDefaultModelId when configured: pi 1.11+ triggers a startup refresh
+			// when a provider exposes both getDefaultModelId and refreshModels.
+			...(defaultModel ? { getDefaultModelId: () => defaultModel } : {}),
 			...(gw.discover === false
 				? {}
 				: {
@@ -221,7 +228,7 @@ export default async function gateways(pi: ExtensionAPI) {
 								const stored = context.credential?.type === "api_key" ? context.credential.key : undefined;
 								await refresh(state, { key: gw.apiKey ? undefined : stored, signal: context.signal, timeoutMs });
 							}
-							return toModelDefinitions(gw, state.discovery) as NonNullable<ProviderConfig["models"]>;
+							return toModelDefinitions(gw, state.discovery, process.env) as NonNullable<ProviderConfig["models"]>;
 						},
 					}),
 		};
@@ -233,7 +240,7 @@ export default async function gateways(pi: ExtensionAPI) {
 	// trigger pi's own background refresh.
 	const startedAt = new Date();
 	const startup = async (state: State): Promise<void> => {
-		const ok = await refresh(state, { timeoutMs: DEFAULTS.startupTimeoutMs });
+		const ok = await refresh(state, { timeoutMs: DEFAULTS.startupTimeoutMs, signal: shutdownController.signal });
 		// A key kept with /login cannot be read this early, so the request went out without one. A
 		// refusal then says nothing about the stored key; pi passes that to refreshModels later.
 		if (!state.gw.apiKey && state.keyRejected) {
@@ -250,8 +257,8 @@ export default async function gateways(pi: ExtensionAPI) {
 			if (shouldAskAtStartup(!!state.discovery, cache.failed[state.id], startedAt)) return startup(state);
 			const stale = state.fetchedAt !== undefined && startedAt.getTime() - state.fetchedAt.getTime() > STALE_MS;
 			if (state.discovery && stale) {
-				void refresh(state, { timeoutMs }).then((ok) => {
-					if (!ok) return;
+				void refresh(state, { timeoutMs, signal: shutdownController.signal }).then((ok) => {
+					if (!ok || shutdownController.signal.aborted) return;
 					try {
 						pi.registerProvider(state.id, providerConfig(state));
 					} catch {
@@ -272,6 +279,10 @@ export default async function gateways(pi: ExtensionAPI) {
 		}
 	}
 
+	pi.on("session_shutdown", () => {
+		shutdownController.abort();
+	});
+
 	// -- notices ----------------------------------------------------------------
 
 	/** Things worth saying once: a key about to expire, a gateway with nothing to list. */
@@ -286,6 +297,14 @@ export default async function gateways(pi: ExtensionAPI) {
 		}
 	}
 
+	function safeModels(state: State) {
+		try {
+			return toModelDefinitions(state.gw, state.discovery, process.env);
+		} catch {
+			return [];
+		}
+	}
+
 	pi.on("session_start", (_event, ctx) => {
 		if (loaded.error) ctx.ui.notify(`gateways: ${loaded.error}`, "error");
 		for (const e of registerErrors) ctx.ui.notify(`gateways: could not register ${e}`, "error");
@@ -295,7 +314,7 @@ export default async function gateways(pi: ExtensionAPI) {
 		if (!emptyNoticed) {
 			// A gateway that is merely unreachable stays quiet while its cached catalog works: that is
 			// every session away from the network. One with nothing to offer is worth a line.
-			const empty = [...states.values()].filter((s) => s.baseUrl && s.error && !toModelDefinitions(s.gw, s.discovery).length);
+			const empty = [...states.values()].filter((s) => s.baseUrl && s.error && !safeModels(s).length);
 			if (empty.length) {
 				emptyNoticed = true;
 				ctx.ui.notify(`gateways: no models from ${empty.map((s) => `${s.id} (${s.error})`).join("; ")}. /gateways shows details.`, "warning");
@@ -353,7 +372,8 @@ export default async function gateways(pi: ExtensionAPI) {
 		const name = state.gw.name && state.gw.name !== state.id ? ` (${state.gw.name})` : "";
 		if (!state.baseUrl) return [`${state.id}${name}`, `  not registered: ${state.error}`];
 		const proxy = proxyFor(state.baseUrl, process.env);
-		const count = toModelDefinitions(state.gw, state.discovery).length;
+		const listed = safeModels(state);
+		const count = listed.length;
 		const total = state.discovery?.models.length;
 		let origin: string;
 		if (!state.discovery) origin = "from gateways.json";
@@ -369,6 +389,11 @@ export default async function gateways(pi: ExtensionAPI) {
 			`  route: ${proxy ? `through proxy ${redactUrl(proxy)}` : "direct"}`,
 			`  models: ${count} (${origin}${hidden})`,
 		];
+		const defaultModel = state.gw.defaultModel?.trim();
+		if (defaultModel) {
+			const found = listed.some((m) => m.id === defaultModel);
+			lines.push(`  default: ${defaultModel}${found ? "" : " (not in listed models)"}`);
+		}
 		const info = state.discovery?.keyInfo;
 		if (info?.expires) {
 			const left = info.expires.getTime() - Date.now();

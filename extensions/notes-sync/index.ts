@@ -154,7 +154,7 @@ export default async function notesSync(pi: ExtensionAPI) {
 
 	async function run(ctx: ExtensionContext, kind: NoteKind, args: string): Promise<void> {
 		let text = args.trim();
-		if (!text && ctx.hasUI) text = ((await ctx.ui.input(`Log ${kind}`, "what to record")) ?? "").trim();
+		if (!text && ctx.hasUI) text = ((await ctx.ui.input(`Log ${kind}`, "what to record", { blockedKind: "question" })) ?? "").trim();
 		if (!text) {
 			ctx.ui.notify(`Usage: /${kind} <text>`, "warning");
 			return;

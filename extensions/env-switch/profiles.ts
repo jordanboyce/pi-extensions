@@ -533,16 +533,23 @@ export function findSecretLeak(toolName: string, input: unknown, secrets: Record
 
 /** Env var -> pi provider id, used only to hint when auth.json may shadow a switched key. */
 export const PROVIDER_ENV: Record<string, string> = {
+	AI_GATEWAY_API_KEY: "vercel-ai-gateway",
 	ANTHROPIC_API_KEY: "anthropic",
-	OPENAI_API_KEY: "openai",
+	BASETEN_API_KEY: "baseten",
+	CEREBRAS_API_KEY: "cerebras",
+	DEEPSEEK_API_KEY: "deepseek",
+	FIREWORKS_API_KEY: "fireworks",
 	GEMINI_API_KEY: "google",
 	GROQ_API_KEY: "groq",
+	HF_TOKEN: "huggingface",
 	MISTRAL_API_KEY: "mistral",
-	XAI_API_KEY: "xai",
+	NVIDIA_API_KEY: "nvidia",
+	OPENAI_API_KEY: "openai",
+	OPENCODE_API_KEY: "opencode",
 	OPENROUTER_API_KEY: "openrouter",
-	DEEPSEEK_API_KEY: "deepseek",
 	TOGETHER_API_KEY: "together",
-	FIREWORKS_API_KEY: "fireworks",
+	TYPESAFE_API_KEY: "typesafe",
+	XAI_API_KEY: "xai",
 };
 
 const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;

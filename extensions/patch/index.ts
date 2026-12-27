@@ -15,6 +15,7 @@
  * Config (optional): ~/.pi/agent/patch.json  -  see patch.ts PatchConfig.
  */
 
+import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -142,7 +143,7 @@ export default function patchExtension(pi: ExtensionAPI) {
 			{ blockedKind: "question" },
 		);
 		if (!raw?.trim()) return undefined;
-		return resolveUserPath(raw, ctx.cwd, homedir(), process.env, process.platform);
+		return resolveUserPath(raw, ctx.cwd, homedir(), process.env, process.platform, existsSync);
 	}
 
 	/** Interactive TUI directory browser built on `ctx.ui.select` so it works locally, in WSL, and over SSH. */
@@ -574,7 +575,7 @@ export default function patchExtension(pi: ExtensionAPI) {
 					ctx.ui.notify("patch: interactive browsing requires UI mode. Pass a file path instead: /patch <file>", "warning");
 					return;
 				}
-				const start = rest ? resolveUserPath(rest, ctx.cwd, homedir(), process.env, process.platform) : dirname(repoRoot) || repoRoot;
+				const start = rest ? resolveUserPath(rest, ctx.cwd, homedir(), process.env, process.platform, existsSync) : dirname(repoRoot) || repoRoot;
 				const info = await statSafe(start);
 				const dir = info?.isDirectory ? start : dirname(repoRoot) || repoRoot;
 				const chosen = await browseForPatch(ctx, dir);
@@ -585,7 +586,7 @@ export default function patchExtension(pi: ExtensionAPI) {
 			if (head === "check") {
 				let target: string | undefined;
 				if (rest) {
-					target = resolveUserPath(rest, ctx.cwd, homedir(), process.env, process.platform);
+					target = resolveUserPath(rest, ctx.cwd, homedir(), process.env, process.platform, existsSync);
 				} else if (ctx.hasUI) {
 					target = await pickPatchFile(ctx, repoRoot);
 				}
@@ -598,7 +599,7 @@ export default function patchExtension(pi: ExtensionAPI) {
 			}
 
 			// Direct path (file or directory) — supports spaces, quotes, ~, and drag-and-drop
-			const resolved = resolveUserPath(raw, ctx.cwd, homedir(), process.env, process.platform);
+			const resolved = resolveUserPath(raw, ctx.cwd, homedir(), process.env, process.platform, existsSync);
 			await processPatch(ctx, repoRoot, resolved, false);
 		},
 	});

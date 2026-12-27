@@ -89,6 +89,17 @@ describe("findImagePaths (POSIX)", () => {
 	it("finds two paths on one line once each", () => {
 		assert.deepEqual(spans("b.png vs b.png", opts), ["b.png", "b.png"]);
 	});
+	it("matches literal @-prefixed paths (pi 1.11+) before falling back to @-prefix stripping", () => {
+		const withAt = files("linux", "/work", "/home/jo", ["/work/@assets/diagram.png", "/work/plain.png"]);
+		const found = findImagePaths("check @assets/diagram.png and @plain.png", withAt);
+		assert.deepEqual(
+			found.map((f) => ({ written: f.written, path: f.path })),
+			[
+				{ written: "@assets/diagram.png", path: "/work/@assets/diagram.png" },
+				{ written: "plain.png", path: "/work/plain.png" },
+			],
+		);
+	});
 });
 
 describe("rewriting", () => {

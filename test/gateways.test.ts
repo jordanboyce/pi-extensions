@@ -235,8 +235,141 @@ describe("models pi is told about", () => {
 
 	it("only sets compat for the chat-completions protocol", () => {
 		assert.equal(defaultCompat("anthropic-messages", "models", "auto"), undefined);
+		assert.equal(defaultCompat("google-generative-ai", "models", "auto"), undefined);
 		assert.deepEqual(defaultCompat("openai-completions", "static", "litellm"), { supportsStore: false });
 		assert.deepEqual(defaultCompat("openai-completions", "static", "auto"), { supportsStore: false, maxTokensField: "max_tokens" });
+	});
+
+	it("validates pi 1.9-1.12 gateway and model fields and rejects bad values", () => {
+		const ok = validateConfig({
+			gateways: {
+				"inl-litellm": {
+					baseUrl: "https://litellm.inl.example/v1",
+					apiKey: "$INL_LITELLM_API_KEY",
+					kind: "litellm",
+					authHeader: true,
+					defaultModel: "claude-sonnet-5-6",
+					defaults: {
+						label: "INL LiteLLM",
+						promptCache: { short: 300 },
+						inputLimits: { maxRequestBytes: 20_000_000, images: { resize: { maxWidth: 1568, maxHeight: 1568, maxBytes: 524288, jpegQuality: 80 }, maxPerMessage: 4 } },
+					},
+					models: {
+						"qwen3-*": {
+							reasoning: true,
+							thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+							samplingParams: { temperature: 0.7 },
+							samplingParamsByThinkingLevel: { off: { temperature: 0.2 }, high: { temperature: 1.0, top_k: 20 } },
+							rank: 1,
+						},
+						"claude-sonnet-5-6": {
+							api: "anthropic-messages",
+							baseUrl: "https://${LITELLM_HOST}/anthropic",
+							headers: { "X-Team": "agentic" },
+							rank: 0,
+							label: "INL primary",
+						},
+					},
+				},
+			},
+		});
+		assert.equal(ok.error, undefined);
+		assert.match(validateConfig({ gateways: { radius: { baseUrl: "x" } } }).error!, /provider pi ships with/);
+		assert.match(validateConfig({ gateways: { "google-ai-ultra": { baseUrl: "x" } } }).error!, /provider pi ships with/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", defaultModel: "   " } } }).error!, /defaultModel must be a non-empty string/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", authHeader: "yes" } } }).error!, /authHeader must be true or false/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { api: "grpc" } } } } }).error!, /api must be one of/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { thinkingLevelMap: { turbo: "high" } } } } } }).error!, /not a known thinking level/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { thinkingLevelMap: { low: "" } } } } } }).error!, /non-empty string or null/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { promptCache: { medium: 60 } } } } } }).error!, /must be "short" or "long"/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { promptCache: { short: 0 } } } } } }).error!, /positive integer/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { samplingParamsByThinkingLevel: { high: "bad" } } } } } }).error!, /must be an object/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { inputLimits: { images: { resize: { jpegQuality: 101 } } } } } } } }).error!, /between 1 and 100/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { rank: "first" } } } } }).error!, /finite number/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { label: 42 } } } } }).error!, /label must be a string/);
+	});
+
+	it("parses LiteLLM cache read/write costs and max_tokens fallback, and forwards pi 1.9-1.12 fields", () => {
+		const groups = parseModelGroupInfo({
+			data: [
+				{
+					model_group: "claude-sonnet",
+					max_input_tokens: 200000,
+					max_tokens: 32000,
+					input_cost_per_token: 3e-6,
+					output_cost_per_token: 1.5e-5,
+					cache_read_input_token_cost: 3e-7,
+					cache_creation_input_token_cost: 3.75e-6,
+					mode: "chat",
+					supports_vision: true,
+					supports_reasoning: true,
+				},
+				{
+					model_group: "qwen3-coder",
+					max_input_tokens: 131072,
+					max_output_tokens: 16384,
+					input_cost_per_token_cache_hit: 1e-7,
+					mode: "chat",
+					supports_reasoning: true,
+				},
+			],
+		});
+		assert.equal(groups![0]!.maxTokens, 32000);
+		assert.equal(groups![0]!.costCacheRead, 0.3);
+		assert.equal(groups![0]!.costCacheWrite, 3.75);
+		assert.equal(groups![1]!.costCacheRead, 0.1);
+
+		const gw: GatewayConfig = {
+			baseUrl: "https://litellm.inl.example/v1",
+			kind: "litellm",
+			defaults: {
+				label: "INL",
+				headers: { "X-Gateway": "inl" },
+				samplingParams: { temperature: 0.7 },
+				samplingParamsByThinkingLevel: { off: { temperature: 0.2, top_p: 0.8 } },
+				inputLimits: { images: { resize: { maxWidth: 1568, jpegQuality: 80 } } },
+			},
+			models: {
+				"qwen3-*": {
+					rank: 2,
+					label: "self-hosted",
+					thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+					samplingParamsByThinkingLevel: { off: { top_p: 0.9 }, high: { top_k: 20 } },
+				},
+				"claude-sonnet": {
+					api: "anthropic-messages",
+					baseUrl: "https://${HOST}/anthropic",
+					headers: { "X-Model": "claude" },
+					promptCache: { short: 300 },
+					inputLimits: { images: { resize: { maxHeight: 1568 }, maxPerMessage: 4 } },
+					rank: 0,
+					label: "primary",
+				},
+			},
+		};
+		const defs = toModelDefinitions(gw, { source: "litellm", models: groups! }, { HOST: "litellm.inl.example" });
+		assert.deepEqual(
+			defs.map((d) => d.id),
+			["claude-sonnet", "qwen3-coder"],
+			"models sort by rank first, then id",
+		);
+		const claude = defs[0]!;
+		assert.equal(claude.api, "anthropic-messages");
+		assert.equal(claude.baseUrl, "https://litellm.inl.example/anthropic");
+		assert.equal(claude.compat, undefined, "per-model anthropic-messages override drops openai-completions defaultCompat");
+		assert.deepEqual(claude.headers, { "X-Gateway": "inl", "X-Model": "claude" });
+		assert.deepEqual(claude.promptCache, { short: 300 });
+		assert.deepEqual(claude.inputLimits, { images: { resize: { maxWidth: 1568, maxHeight: 1568, jpegQuality: 80 }, maxPerMessage: 4 } });
+		assert.deepEqual(claude.cost, { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
+		assert.equal(claude.rank, 0);
+		assert.equal(claude.label, "primary");
+
+		const qwen = defs[1]!;
+		assert.equal(qwen.rank, 2);
+		assert.equal(qwen.label, "self-hosted");
+		assert.deepEqual(qwen.thinkingLevelMap, { minimal: null, xhigh: "xhigh" });
+		assert.deepEqual(qwen.samplingParams, { temperature: 0.7 });
+		assert.deepEqual(qwen.samplingParamsByThinkingLevel, { off: { temperature: 0.2, top_p: 0.9 }, high: { top_k: 20 } });
 	});
 });
 

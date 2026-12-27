@@ -9,23 +9,68 @@
  * `/v1/models`). Every field is optional here: a gateway that omits one falls back to defaults.
  */
 
-export const APIS = ["openai-completions", "openai-responses", "anthropic-messages"] as const;
+export const APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
 export type GatewayApi = (typeof APIS)[number];
 export const KINDS = ["auto", "litellm", "openai"] as const;
 export type GatewayKind = (typeof KINDS)[number];
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export interface ModelImageResizeConfig {
+	maxWidth?: number;
+	maxHeight?: number;
+	maxBytes?: number;
+	jpegQuality?: number;
+}
+
+export interface ModelInputLimitsConfig {
+	maxRequestBytes?: number;
+	images?: {
+		resize?: ModelImageResizeConfig;
+		maxPerMessage?: number;
+		maxPerRequest?: number;
+	};
+}
+
+export interface ModelPromptCacheConfig {
+	/** Best-effort short retention cache lifetime in seconds (pi cache warming). */
+	short?: number;
+	/** Best-effort long retention cache lifetime in seconds (pi cache warming). */
+	long?: number;
+}
 
 export interface ModelSettings {
 	/** Display name. Default: the model id. */
 	name?: string;
+	/** Per-model wire protocol override (overrides the gateway's `api`). */
+	api?: GatewayApi;
+	/** Per-model base URL override (`${VAR}` is replaced from the environment). */
+	baseUrl?: string;
+	/** Extra request headers for this model. Values resolve like `apiKey`. */
+	headers?: Record<string, string>;
 	contextWindow?: number;
 	maxTokens?: number;
 	input?: ("text" | "image")[];
+	/** Provider input limits and cache-safe image resize settings. */
+	inputLimits?: ModelInputLimitsConfig;
 	/** Whether the model supports thinking. */
 	reasoning?: boolean;
+	/** Maps pi thinking levels to provider values; `null` hides an unsupported level; `xhigh`/`max` are opt-in. */
+	thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>;
+	/** Best-effort prompt cache lifetimes in seconds per retention tier. */
+	promptCache?: ModelPromptCacheConfig;
+	/** Request-body sampling defaults for OpenAI-compatible APIs. */
+	samplingParams?: Record<string, unknown>;
+	/** Per-thinking-level sampling overrides merged over `samplingParams` (OpenAI-compatible APIs). */
+	samplingParamsByThinkingLevel?: Partial<Record<ThinkingLevel, Record<string, unknown>>>;
 	/** USD per million tokens. */
 	cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
 	/** pi `compat` overrides for this model (see pi's docs/models-configuration.md). */
 	compat?: Record<string, unknown>;
+	/** Ordering among similar matches in `/model` and fuzzy `--model` lookups (lower sorts first; default 0). */
+	rank?: number;
+	/** Short note shown next to the model in `/model` and `/scoped-models` and matched in search. */
+	label?: string;
 }
 
 export interface GatewayConfig {
@@ -47,6 +92,10 @@ export interface GatewayConfig {
 	 * endpoints and carries on without them.
 	 */
 	kind?: GatewayKind;
+	/** Send the resolved API key as `Authorization: Bearer` (useful for gateways fronting Anthropic/custom APIs). */
+	authHeader?: boolean;
+	/** Recommended default chat model id for this gateway (wired into pi's `getDefaultModelId()`). */
+	defaultModel?: string;
 	/** Extra request headers, sent to the gateway by pi and by discovery. Values resolve like `apiKey`. */
 	headers?: Record<string, string>;
 	/** Model id globs; when non-empty only matching models are listed. */
@@ -86,19 +135,51 @@ export const DEFAULTS = {
 
 /** Provider ids pi ships with; a gateway under one of these names would replace that provider's catalog. */
 const RESERVED_IDS = new Set([
-	"anthropic",
-	"openai",
-	"azure",
-	"google",
-	"google-vertex",
 	"amazon-bedrock",
-	"openrouter",
+	"ant-ling",
+	"anthropic",
+	"azure",
+	"baseten",
+	"cerebras",
+	"cloudflare-ai-gateway",
+	"cloudflare-workers-ai",
+	"deepseek",
+	"fireworks",
 	"github-copilot",
-	"openai-codex",
-	"mistral",
+	"google",
+	"google-ai-ultra",
+	"google-vertex",
 	"groq",
-	"xai",
+	"huggingface",
+	"kimi-coding",
 	"llama.cpp",
+	"meta",
+	"minimax",
+	"minimax-cn",
+	"mistral",
+	"moonshotai",
+	"moonshotai-cn",
+	"nvidia",
+	"openai",
+	"openai-codex",
+	"opencode",
+	"opencode-go",
+	"openrouter",
+	"qwen-token-plan",
+	"qwen-token-plan-cn",
+	"qwen-token-plan-individual",
+	"qwen-token-plan-individual-cn",
+	"radius",
+	"together",
+	"typesafe",
+	"vercel-ai-gateway",
+	"xai",
+	"xiaomi",
+	"xiaomi-token-plan-ams",
+	"xiaomi-token-plan-cn",
+	"xiaomi-token-plan-sgp",
+	"zai",
+	"zai-coding-cn",
 ]);
 
 // -- validation -----------------------------------------------------------------------
@@ -115,16 +196,72 @@ function positiveInt(v: unknown): v is number {
 	return typeof v === "number" && Number.isInteger(v) && v > 0;
 }
 
+const THINKING_LEVEL_SET = new Set<string>(THINKING_LEVELS);
+
+function inputLimitsError(v: unknown, where: string): string | undefined {
+	if (!isRecord(v)) return `${where} must be an object`;
+	if (v.maxRequestBytes !== undefined && !positiveInt(v.maxRequestBytes)) return `${where}.maxRequestBytes must be a positive integer`;
+	if (v.images !== undefined) {
+		if (!isRecord(v.images)) return `${where}.images must be an object`;
+		for (const k of ["maxPerMessage", "maxPerRequest"] as const) {
+			if (v.images[k] !== undefined && !positiveInt(v.images[k])) return `${where}.images.${k} must be a positive integer`;
+		}
+		if (v.images.resize !== undefined) {
+			if (!isRecord(v.images.resize)) return `${where}.images.resize must be an object`;
+			for (const k of ["maxWidth", "maxHeight", "maxBytes"] as const) {
+				if (v.images.resize[k] !== undefined && !positiveInt(v.images.resize[k])) return `${where}.images.resize.${k} must be a positive integer`;
+			}
+			if (v.images.resize.jpegQuality !== undefined && (!positiveInt(v.images.resize.jpegQuality) || v.images.resize.jpegQuality > 100)) {
+				return `${where}.images.resize.jpegQuality must be an integer between 1 and 100`;
+			}
+		}
+	}
+	return undefined;
+}
+
 function settingsError(v: unknown, where: string): string | undefined {
 	if (!isRecord(v)) return `${where} must be an object`;
 	if (v.name !== undefined && typeof v.name !== "string") return `${where}.name must be a string`;
+	if (v.api !== undefined && !APIS.includes(v.api as GatewayApi)) return `${where}.api must be one of ${APIS.join(", ")}`;
+	if (v.baseUrl !== undefined && (typeof v.baseUrl !== "string" || !v.baseUrl.trim())) return `${where}.baseUrl must be a non-empty string`;
+	if (v.headers !== undefined && !(isRecord(v.headers) && Object.values(v.headers).every((h) => typeof h === "string"))) {
+		return `${where}.headers must map header names to strings`;
+	}
 	for (const k of ["contextWindow", "maxTokens"] as const) {
 		if (v[k] !== undefined && !positiveInt(v[k])) return `${where}.${k} must be a positive integer`;
 	}
 	if (v.input !== undefined && !(isStringList(v.input) && v.input.length > 0 && v.input.every((i) => i === "text" || i === "image"))) {
 		return `${where}.input must be a list of "text" and "image"`;
 	}
+	if (v.inputLimits !== undefined) {
+		const err = inputLimitsError(v.inputLimits, `${where}.inputLimits`);
+		if (err) return err;
+	}
 	if (v.reasoning !== undefined && typeof v.reasoning !== "boolean") return `${where}.reasoning must be true or false`;
+	if (v.thinkingLevelMap !== undefined) {
+		if (!isRecord(v.thinkingLevelMap)) return `${where}.thinkingLevelMap must be an object`;
+		for (const [level, mapped] of Object.entries(v.thinkingLevelMap)) {
+			if (!THINKING_LEVEL_SET.has(level)) return `${where}.thinkingLevelMap.${level} is not a known thinking level (${THINKING_LEVELS.join(", ")})`;
+			if (mapped !== null && (typeof mapped !== "string" || !mapped.trim())) {
+				return `${where}.thinkingLevelMap.${level} must be a non-empty string or null`;
+			}
+		}
+	}
+	if (v.promptCache !== undefined) {
+		if (!isRecord(v.promptCache)) return `${where}.promptCache must be an object`;
+		for (const [tier, ttl] of Object.entries(v.promptCache)) {
+			if (tier !== "short" && tier !== "long") return `${where}.promptCache.${tier} must be "short" or "long"`;
+			if (!positiveInt(ttl)) return `${where}.promptCache.${tier} must be a positive integer (seconds)`;
+		}
+	}
+	if (v.samplingParams !== undefined && !isRecord(v.samplingParams)) return `${where}.samplingParams must be an object`;
+	if (v.samplingParamsByThinkingLevel !== undefined) {
+		if (!isRecord(v.samplingParamsByThinkingLevel)) return `${where}.samplingParamsByThinkingLevel must be an object`;
+		for (const [level, params] of Object.entries(v.samplingParamsByThinkingLevel)) {
+			if (!THINKING_LEVEL_SET.has(level)) return `${where}.samplingParamsByThinkingLevel.${level} is not a known thinking level (${THINKING_LEVELS.join(", ")})`;
+			if (!isRecord(params)) return `${where}.samplingParamsByThinkingLevel.${level} must be an object`;
+		}
+	}
 	if (v.cost !== undefined) {
 		if (!isRecord(v.cost)) return `${where}.cost must be an object`;
 		for (const [k, n] of Object.entries(v.cost)) {
@@ -133,6 +270,8 @@ function settingsError(v: unknown, where: string): string | undefined {
 		}
 	}
 	if (v.compat !== undefined && !isRecord(v.compat)) return `${where}.compat must be an object`;
+	if (v.rank !== undefined && (typeof v.rank !== "number" || !Number.isFinite(v.rank))) return `${where}.rank must be a finite number`;
+	if (v.label !== undefined && typeof v.label !== "string") return `${where}.label must be a string`;
 	return undefined;
 }
 
@@ -149,6 +288,9 @@ export function validateConfig(raw: unknown): { config?: GatewaysConfig; error?:
 		for (const k of ["name", "apiKey"] as const) {
 			if (g[k] !== undefined && typeof g[k] !== "string") return { error: `${at}.${k} must be a string` };
 		}
+		if (g.defaultModel !== undefined && (typeof g.defaultModel !== "string" || !g.defaultModel.trim())) {
+			return { error: `${at}.defaultModel must be a non-empty string` };
+		}
 		if (g.api !== undefined && !APIS.includes(g.api as GatewayApi)) return { error: `${at}.api must be one of ${APIS.join(", ")}` };
 		if (g.kind !== undefined && !KINDS.includes(g.kind as GatewayKind)) return { error: `${at}.kind must be one of ${KINDS.join(", ")}` };
 		if (g.headers !== undefined && !(isRecord(g.headers) && Object.values(g.headers).every((h) => typeof h === "string"))) {
@@ -157,7 +299,7 @@ export function validateConfig(raw: unknown): { config?: GatewaysConfig; error?:
 		for (const k of ["include", "exclude"] as const) {
 			if (g[k] !== undefined && !isStringList(g[k])) return { error: `${at}.${k} must be an array of strings` };
 		}
-		for (const k of ["discover", "enabled"] as const) {
+		for (const k of ["discover", "enabled", "authHeader"] as const) {
 			if (g[k] !== undefined && typeof g[k] !== "boolean") return { error: `${at}.${k} must be true or false` };
 		}
 		if (g.defaults !== undefined) {
@@ -282,6 +424,8 @@ export interface Discovered {
 	/** USD per million tokens. */
 	costInput?: number;
 	costOutput?: number;
+	costCacheRead?: number;
+	costCacheWrite?: number;
 }
 
 function num(v: unknown): number | undefined {
@@ -304,6 +448,8 @@ export function parseModelsList(json: unknown): Discovered[] {
 		const d: Discovered = { id: item.id };
 		const ctx = num(item.max_model_len) ?? num(item.context_length) ?? num(item.context_window);
 		if (ctx) d.contextWindow = ctx;
+		const max = num(item.max_output_tokens);
+		if (max) d.maxTokens = max;
 		out.push(d);
 	}
 	return out;
@@ -318,7 +464,7 @@ export function parseModelGroupInfo(json: unknown): Discovered[] | undefined {
 		const d: Discovered = { id: item.model_group };
 		const ctx = num(item.max_input_tokens);
 		if (ctx) d.contextWindow = ctx;
-		const max = num(item.max_output_tokens);
+		const max = num(item.max_output_tokens) ?? num(item.max_tokens);
 		if (max) d.maxTokens = max;
 		if (typeof item.supports_vision === "boolean") d.vision = item.supports_vision;
 		if (typeof item.supports_reasoning === "boolean") d.reasoning = item.supports_reasoning;
@@ -327,6 +473,10 @@ export function parseModelGroupInfo(json: unknown): Discovered[] | undefined {
 		if (cin !== undefined) d.costInput = cin;
 		const cout = rate(item.output_cost_per_token);
 		if (cout !== undefined) d.costOutput = cout;
+		const cread = rate(item.cache_read_input_token_cost) ?? rate(item.input_cost_per_token_cache_hit);
+		if (cread !== undefined) d.costCacheRead = cread;
+		const cwrite = rate(item.cache_creation_input_token_cost);
+		if (cwrite !== undefined) d.costCacheWrite = cwrite;
 		out.push(d);
 	}
 	// A proxy answers with `data: []` for a key without models; anything else that is not model
@@ -461,16 +611,26 @@ export async function discover(gw: Pick<GatewayConfig, "kind">, baseUrl: string,
 
 // -- pi model definitions ---------------------------------------------------------------
 
-/** The subset of pi's `ProviderModelConfig` this extension fills in. */
+/** The subset of pi's `ProviderChatModelConfig` this extension fills in. */
 export interface ModelDefinition {
 	id: string;
 	name: string;
+	api?: GatewayApi;
+	baseUrl?: string;
+	headers?: Record<string, string>;
 	reasoning: boolean;
+	thinkingLevelMap?: Partial<Record<ThinkingLevel, string | null>>;
+	promptCache?: ModelPromptCacheConfig;
 	input: ("text" | "image")[];
+	inputLimits?: ModelInputLimitsConfig;
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	contextWindow: number;
 	maxTokens: number;
+	samplingParams?: Record<string, unknown>;
+	samplingParamsByThinkingLevel?: Partial<Record<ThinkingLevel, Record<string, unknown>>>;
 	compat?: Record<string, unknown>;
+	rank?: number;
+	label?: string;
 }
 
 /** LiteLLM modes that are chat models; anything else it names (embedding, rerank, ...) is not listed. */
@@ -488,13 +648,64 @@ export function defaultCompat(api: GatewayApi, source: Discovery["source"] | "st
 	return litellm ? { supportsStore: false } : { supportsStore: false, maxTokensField: "max_tokens" };
 }
 
+function mergeInputLimits(base: ModelInputLimitsConfig | undefined, next: ModelInputLimitsConfig | undefined): ModelInputLimitsConfig | undefined {
+	if (!base) return next ? { ...next, ...(next.images ? { images: { ...next.images, ...(next.images.resize ? { resize: { ...next.images.resize } } : {}) } } : {}) } : undefined;
+	if (!next) return base;
+	const images =
+		base.images || next.images
+			? {
+					...base.images,
+					...next.images,
+					...(base.images?.resize || next.images?.resize ? { resize: { ...base.images?.resize, ...next.images?.resize } } : {}),
+				}
+			: undefined;
+	return { ...base, ...next, ...(images ? { images } : {}) };
+}
+
+function mergeSamplingByLevel(
+	base: Partial<Record<ThinkingLevel, Record<string, unknown>>> | undefined,
+	next: Partial<Record<ThinkingLevel, Record<string, unknown>>> | undefined,
+): Partial<Record<ThinkingLevel, Record<string, unknown>>> | undefined {
+	if (!base && !next) return undefined;
+	const out: Partial<Record<ThinkingLevel, Record<string, unknown>>> = {};
+	for (const level of THINKING_LEVELS) {
+		const a = base?.[level];
+		const b = next?.[level];
+		if (a || b) out[level] = { ...a, ...b };
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
+function mergeSettings(base: ModelSettings, next: ModelSettings): ModelSettings {
+	const cost = base.cost || next.cost ? { ...base.cost, ...next.cost } : undefined;
+	const compat = base.compat || next.compat ? { ...base.compat, ...next.compat } : undefined;
+	const headers = base.headers || next.headers ? { ...base.headers, ...next.headers } : undefined;
+	const thinkingLevelMap = base.thinkingLevelMap || next.thinkingLevelMap ? { ...base.thinkingLevelMap, ...next.thinkingLevelMap } : undefined;
+	const promptCache = base.promptCache || next.promptCache ? { ...base.promptCache, ...next.promptCache } : undefined;
+	const samplingParams = base.samplingParams || next.samplingParams ? { ...base.samplingParams, ...next.samplingParams } : undefined;
+	const samplingParamsByThinkingLevel = mergeSamplingByLevel(base.samplingParamsByThinkingLevel, next.samplingParamsByThinkingLevel);
+	const inputLimits = mergeInputLimits(base.inputLimits, next.inputLimits);
+	return {
+		...base,
+		...next,
+		...(cost ? { cost } : {}),
+		...(compat ? { compat } : {}),
+		...(headers ? { headers } : {}),
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+		...(promptCache ? { promptCache } : {}),
+		...(samplingParams ? { samplingParams } : {}),
+		...(samplingParamsByThinkingLevel ? { samplingParamsByThinkingLevel } : {}),
+		...(inputLimits ? { inputLimits } : {}),
+	};
+}
+
 function settingsFor(id: string, gw: GatewayConfig): ModelSettings {
-	let merged: ModelSettings = { ...gw.defaults };
+	let merged: ModelSettings = gw.defaults ? mergeSettings({}, gw.defaults) : {};
 	const entries = Object.entries(gw.models ?? {});
 	// Globs first, in file order, then the exact id: the most specific entry has the last word.
 	for (const [pattern, s] of [...entries.filter(([p]) => p !== id && /[*?]/.test(p)), ...entries.filter(([p]) => p === id)]) {
 		if (pattern !== id && !globToRegExp(pattern).test(id)) continue;
-		merged = { ...merged, ...s, cost: { ...merged.cost, ...s.cost }, compat: { ...merged.compat, ...s.compat } };
+		merged = mergeSettings(merged, s);
 	}
 	return merged;
 }
@@ -504,9 +715,14 @@ function settingsFor(id: string, gw: GatewayConfig): ModelSettings {
  * config. Without a discovery (`discovered` undefined) the ids named in `models` are listed, so a
  * gateway that is unreachable, or one with `"discover": false`, still has a catalog.
  */
-export function toModelDefinitions(gw: GatewayConfig, discovered: Discovery | undefined): ModelDefinition[] {
-	const api = gw.api ?? "openai-completions";
-	const base = defaultCompat(api, discovered?.source ?? "static", gw.kind ?? "auto");
+export function toModelDefinitions(
+	gw: GatewayConfig,
+	discovered: Discovery | undefined,
+	env: Record<string, string | undefined> = {},
+): ModelDefinition[] {
+	const gwApi = gw.api ?? "openai-completions";
+	const source = discovered?.source ?? "static";
+	const kind = gw.kind ?? "auto";
 	const found: Discovered[] = discovered
 		? discovered.models
 		: Object.keys(gw.models ?? {})
@@ -517,28 +733,43 @@ export function toModelDefinitions(gw: GatewayConfig, discovered: Discovery | un
 		if (!isListed(d.id, gw)) continue;
 		if (d.mode && !CHAT_MODES.has(d.mode)) continue;
 		const s = settingsFor(d.id, gw);
+		const effectiveApi = s.api ?? gwApi;
+		const base = defaultCompat(effectiveApi, source, kind);
 		const contextWindow = s.contextWindow ?? d.contextWindow ?? DEFAULTS.contextWindow;
 		// A server that only reports one window (vLLM's max_model_len) shares it between prompt and
 		// answer: asking for all of it as output would leave no room for the prompt.
 		const maxTokens = s.maxTokens ?? d.maxTokens ?? Math.min(DEFAULTS.maxTokens, Math.max(1024, Math.floor(contextWindow / 4)));
 		const compat = { ...base, ...s.compat };
+		const baseUrl = s.baseUrl ? interpolateUrl(s.baseUrl, env) : undefined;
 		out.push({
 			id: d.id,
 			name: s.name ?? d.id,
+			...(s.api ? { api: s.api } : {}),
+			...(baseUrl ? { baseUrl } : {}),
+			...(s.headers && Object.keys(s.headers).length ? { headers: s.headers } : {}),
 			reasoning: s.reasoning ?? d.reasoning ?? false,
+			...(s.thinkingLevelMap && Object.keys(s.thinkingLevelMap).length ? { thinkingLevelMap: s.thinkingLevelMap } : {}),
+			...(s.promptCache && Object.keys(s.promptCache).length ? { promptCache: s.promptCache } : {}),
 			input: s.input ?? (d.vision ? ["text", "image"] : ["text"]),
+			...(s.inputLimits && Object.keys(s.inputLimits).length ? { inputLimits: s.inputLimits } : {}),
 			cost: {
 				input: s.cost?.input ?? d.costInput ?? 0,
 				output: s.cost?.output ?? d.costOutput ?? 0,
-				cacheRead: s.cost?.cacheRead ?? 0,
-				cacheWrite: s.cost?.cacheWrite ?? 0,
+				cacheRead: s.cost?.cacheRead ?? d.costCacheRead ?? 0,
+				cacheWrite: s.cost?.cacheWrite ?? d.costCacheWrite ?? 0,
 			},
 			contextWindow,
 			maxTokens: Math.min(maxTokens, contextWindow),
+			...(s.samplingParams && Object.keys(s.samplingParams).length ? { samplingParams: s.samplingParams } : {}),
+			...(s.samplingParamsByThinkingLevel && Object.keys(s.samplingParamsByThinkingLevel).length
+				? { samplingParamsByThinkingLevel: s.samplingParamsByThinkingLevel }
+				: {}),
 			...(Object.keys(compat).length ? { compat } : {}),
+			...(s.rank !== undefined ? { rank: s.rank } : {}),
+			...(s.label !== undefined && s.label !== "" ? { label: s.label } : {}),
 		});
 	}
-	return out.sort((a, b) => a.id.localeCompare(b.id));
+	return out.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || a.id.localeCompare(b.id));
 }
 
 // -- cache ------------------------------------------------------------------------------

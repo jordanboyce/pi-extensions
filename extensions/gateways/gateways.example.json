@@ -5,9 +5,20 @@
       "baseUrl": "https://litellm.corp.example.com/v1",
       "apiKey": "!cat ~/.config/litellm/api-key",
       "kind": "litellm",
+      "defaultModel": "claude-sonnet-5-6",
       "exclude": ["*embed*", "*rerank*", "*whisper*", "*tts*", "*moderation*", "*transcri*"],
+      "defaults": {
+        "label": "LiteLLM"
+      },
       "models": {
-        "claude-*": { "compat": { "cacheControlFormat": "anthropic" } }
+        "claude-*": {
+          "promptCache": { "short": 300 },
+          "compat": { "cacheControlFormat": "anthropic" }
+        },
+        "claude-sonnet-5-6": {
+          "label": "LiteLLM primary",
+          "thinkingLevelMap": { "minimal": null, "xhigh": "xhigh", "max": "max" }
+        }
       }
     },
     "hpc": {
@@ -15,9 +26,23 @@
       "baseUrl": "https://hpc-llm.corp.example.com/v1",
       "apiKey": "$HPC_LLM_API_KEY",
       "kind": "openai",
-      "defaults": { "contextWindow": 32768, "maxTokens": 8192 },
+      "defaultModel": "qwen3-coder-32b",
+      "defaults": {
+        "contextWindow": 32768,
+        "maxTokens": 8192,
+        "label": "self-hosted"
+      },
       "models": {
-        "qwen3-coder-32b": { "name": "Qwen3 Coder 32B (HPC)", "contextWindow": 131072 }
+        "qwen3-coder-32b": {
+          "name": "Qwen3 Coder 32B (HPC)",
+          "contextWindow": 131072,
+          "reasoning": true,
+          "samplingParams": { "temperature": 0.7, "top_p": 0.8 },
+          "samplingParamsByThinkingLevel": {
+            "off": { "temperature": 0.2, "top_p": 0.8 },
+            "high": { "temperature": 1.0, "top_p": 0.95, "top_k": 20 }
+          }
+        }
       }
     }
   },

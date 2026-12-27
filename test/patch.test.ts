@@ -80,6 +80,14 @@ describe("path resolution and search directories", () => {
 			"C:\\Users\\alice\\Downloads\\my fix.patch",
 		);
 		assert.equal(resolveUserPath("${SCRATCH}/out.patch", "/repo", "/home/u", { SCRATCH: "/scratch" }, "linux"), "/scratch/out.patch");
+		assert.equal(
+			resolveUserPath("@patches/fix.patch", "/repo", "/home/u", {}, "linux", (p) => p === "/repo/@patches/fix.patch"),
+			"/repo/@patches/fix.patch",
+		);
+		assert.equal(
+			resolveUserPath("@./fix.diff", "/repo", "/home/u", {}, "linux", (p) => p === "/repo/fix.diff"),
+			"/repo/fix.diff",
+		);
 	});
 
 	it("computes platform defaults and respects configured searchDirs", () => {

@@ -64,8 +64,8 @@ Then `/reload` (or restart pi) and pick a model with `/model`, or start with
 
 | Request | When | Used for |
 |---|---|---|
-| `GET <baseUrl>/models` | always | The model ids the key may call. vLLM's `max_model_len` becomes the context window. |
-| `GET <root>/model_group/info` | `kind` is `"litellm"` or `"auto"` | LiteLLM's context window, output limit, vision and reasoning support, prices and mode for each model name. Non-chat modes (embeddings, images, reranking) are not listed. |
+| `GET <baseUrl>/models` | always | The model ids the key may call. vLLM's `max_model_len` becomes the context window (and `max_output_tokens` when reported). |
+| `GET <root>/model_group/info` | `kind` is `"litellm"` or `"auto"` | LiteLLM's context window, output limit, vision and reasoning support, prices (including prompt-cache read/write costs) and mode for each model name. Non-chat modes (embeddings, images, reranking) are not listed. |
 | `GET <root>/key/info` | `kind` is `"litellm"` or `"auto"` | The key's expiry and budget. |
 
 `<root>` is the base URL without its `/v1` suffix. With `"kind": "auto"` (the default) the two
@@ -85,12 +85,14 @@ reached at startup is not waited for again for an hour.
 | `name` | Display name. Default: the id. |
 | `baseUrl` | OpenAI-compatible base URL, usually ending in `/v1`. `${VAR}` is filled from the environment. |
 | `apiKey` | See above. |
-| `api` | `"openai-completions"` (default), `"openai-responses"` or `"anthropic-messages"`. |
+| `api` | `"openai-completions"` (default), `"openai-responses"`, `"anthropic-messages"` or `"google-generative-ai"`. |
 | `kind` | `"auto"` (default), `"litellm"` or `"openai"`. |
+| `authHeader` | When `true`, sends the resolved API key as `Authorization: Bearer` (useful when calling a LiteLLM Anthropic/custom passthrough route that expects a bearer token). |
+| `defaultModel` | Recommended default chat model id for this gateway (`getDefaultModelId()`, pi 1.11+). Without a saved preference, pi picks this model instead of whichever id sorts first. |
 | `headers` | Extra request headers; values resolve like `apiKey`. |
 | `include` / `exclude` | Model id globs (`*`, `?`, case-insensitive). `exclude` wins. Default `exclude`: embedding, rerank, speech and moderation models; `"exclude": []` lists everything. |
-| `defaults` | Settings for models the gateway says nothing about: `contextWindow`, `maxTokens`, `input` (`["text"]` or `["text","image"]`), `reasoning`, `cost` (USD per million tokens), `compat`. |
-| `models` | The same settings per model id or id glob. Globs apply in file order, the exact id last. A configured value beats what the gateway reports. Ids without wildcards are also what gets listed while the gateway has never been reached, or with `"discover": false`. |
+| `defaults` | Settings for models the gateway says nothing about: `api`, `baseUrl` (`${VAR}` interpolated), `headers`, `contextWindow`, `maxTokens`, `input` (`["text"]` or `["text","image"]`), `inputLimits`, `reasoning`, `thinkingLevelMap`, `promptCache` (`{ short, long }` seconds for cache warming), `samplingParams`, `samplingParamsByThinkingLevel`, `cost` (USD per million tokens), `compat`, `rank`, `label`. |
+| `models` | The same settings per model id or id glob. Globs apply in file order, the exact id last, deep-merging nested objects (`cost`, `compat`, `headers`, `thinkingLevelMap`, `promptCache`, `samplingParams`, `samplingParamsByThinkingLevel`, `inputLimits`). A configured value beats what the gateway reports. Ids without wildcards are also what gets listed while the gateway has never been reached, or with `"discover": false`. |
 | `discover` | `false` lists only the ids named in `models` and asks the gateway nothing. |
 | `enabled` | `false` keeps the entry without registering it. |
 | `timeoutMs` (top level) | Deadline for one discovery round. Default 8000. |
@@ -100,7 +102,7 @@ Defaults when nothing is known about a model: a 128 000-token context window and
 tokens. A server that reports one window (vLLM) shares it between prompt and answer, so the output
 limit defaults to a quarter of it.
 
-### Compatibility settings
+### Compatibility, thinking, and ranking
 
 Pi assumes an unknown base URL behaves like api.openai.com. Two defaults differ here for
 `openai-completions` gateways, and both can be overridden under `compat`:
@@ -110,11 +112,27 @@ Pi assumes an unknown base URL behaves like api.openai.com. Two defaults differ 
   metadata), the spelling every self-hosted server accepts. A LiteLLM proxy keeps pi's default
   (`max_completion_tokens`), which it translates per upstream.
 
-Useful per-model settings, all documented in pi's `models-configuration.md`: `"compat":
-{ "cacheControlFormat": "anthropic" }` so prompt caching works for Claude models behind a proxy,
-`"reasoning": true` plus `compat.thinkingFormat` for self-hosted thinking models, and
-`compat.supportsStrictMode`. Confirm each against your server; a gateway that claims
-compatibility does not always have it.
+Useful per-model settings for LiteLLM and self-hosted servers (all documented in pi's
+`models-configuration.md`):
+
+- **Prompt caching behind LiteLLM**: `"compat": { "cacheControlFormat": "anthropic" }` plus
+  `"promptCache": { "short": 300 }` (cache lifetime in seconds) enables prompt caching and pi cache
+  warming for Claude models behind a proxy. Older LiteLLM proxies in front of Anthropic may also
+  need `"compat": { "requiresToolsWithToolHistory": true }`.
+- **Self-hosted thinking models (vLLM / SGLang / Qwen / DeepSeek)**: set `"reasoning": true`,
+  `thinkingLevelMap` (e.g. `{ "minimal": null, "xhigh": "xhigh" }` to hide unsupported levels or
+  opt into `xhigh`/`max`), `samplingParams` / `samplingParamsByThinkingLevel` (distinct
+  `temperature`/`top_p`/`top_k` when thinking is `off` vs enabled), and `compat.thinkingFormat` /
+  `compat.thinkingTokenBudgetField`.
+- **Labels and ranking (pi 1.9+)**: `label` appears next to the model in `/model` and
+  `/scoped-models` and is matched by search; `rank` (default `0`, lower sorts first across all
+  providers) demotes secondary or fallback models below your primary choices.
+- **Vision limits**: `inputLimits.images.resize` (`maxWidth`, `maxHeight`, `maxBytes`,
+  `jpegQuality`) caps images before pi stores them in history, avoiding 413/size errors on
+  self-hosted VLMs or gateway payload limits.
+
+Confirm each `compat` flag against your server; a gateway that claims compatibility does not always
+have it.
 
 ## `/gateways`
 

@@ -1,7 +1,7 @@
 # pi-extensions
 
 Extensions for the [pi](https://pi.dev) coding agent (`@earendil-works/pi-coding-agent`),
-written against the Pi 1.8 extension API and tested on 1.8.0. They run on Windows, macOS and
+written against the Pi 1.12 extension API and tested on 1.12.0. They run on Windows, macOS and
 Linux, on an open network or behind a corporate proxy with a model gateway.
 
 | Extension | What it does |
@@ -13,7 +13,7 @@ Linux, on an open network or behind a corporate proxy with a model gateway.
 | [`diagnostics`](extensions/diagnostics/README.md) | Runs `tsc`, `pyright`/`pyflakes` or `go vet` after every edit or write and appends the errors for the touched file to the tool result, so the model sees what it broke immediately. |
 | [`screenshots`](extensions/screenshots/README.md) | Attaches image paths in a prompt (Alt+V pastes, drag-and-drop, typed paths) as real images when you send. `/screenshot` adds your newest Win+Shift+S / Cmd+Shift+4 capture, and `/paste-image` adds the clipboard image. |
 | [`obsidian`](extensions/obsidian/README.md) | `/daily-log` (today, yesterday or a date) turns the day's git commits (every repo under your roots) and pi/Claude Code sessions into a blog-style daily log the model writes into your vault; `/obsidian status` / `/obsidian open`. Also registers Docker Desktop's `obsidian` MCP server with pi. |
-| [`gateways`](extensions/gateways/README.md) | Registers LiteLLM proxies and self-hosted OpenAI-compatible servers (vLLM, Ollama, …) as pi providers with model lists read from the gateway: context windows, vision and reasoning support, key expiry. Handles rotating keys, caches the catalog for when you are off the network, and `/gateways` says whether a failure is the key, the proxy, DNS or a certificate. |
+| [`gateways`](extensions/gateways/README.md) | Registers LiteLLM proxies and self-hosted OpenAI-compatible servers (vLLM, SGLang, Ollama, …) as pi providers with model lists read from the gateway: context windows, vision, reasoning, cache-token pricing, key expiry, `defaultModel`, `rank`/`label`, `thinkingLevelMap`, `samplingParamsByThinkingLevel`, `promptCache`, and `inputLimits`. Handles rotating keys, caches the catalog offline, and `/gateways` diagnoses key, proxy, DNS, or certificate failures. |
 | [`patch`](extensions/patch/README.md) | `/patch` lets you pick a `.patch` / `.diff` file from your system (recent patches from configurable search folders, an interactive directory browser, or a typed/dragged path), previews files and safety warnings, dry-runs `git apply`, and applies it to the current repo (with `--index`, `git am`, `--ignore-whitespace`, `--3way`, `--reject`, or handing conflicts to pi). |
 
 ## Install
@@ -106,9 +106,9 @@ Pi extensions run with your full user permissions. Read anything you add here be
 
 ## Compatibility
 
-Requires pi `>=1.8.0 <2`, with the three pi development dependencies pinned to exactly `1.8.0`.
+Requires pi `>=1.12.0 <2`, with the three pi development dependencies pinned to exactly `1.12.0`.
 `npm run check` type-checks every extension and runs regression and real-runtime integration tests.
-See the [pi 1.8 upgrade review](docs/pi-1.8-upgrade.md) for the source-backed rationale.
+See the [pi 1.12 upgrade review](docs/pi-1.12-upgrade.md) (and earlier [pi 1.8 upgrade review](docs/pi-1.8-upgrade.md)) for the source-backed rationale.
 Individual capabilities depend on these pi versions:
 
 | Needs | For |
@@ -117,8 +117,11 @@ Individual capabilities depend on these pi versions:
 | 1.6.0 | Exit codes of signal-ended commands (128 + signal). Older releases report 0, so `diagnostics` cannot tell a checker the kernel killed from a clean run. |
 | 1.6.1 | `after_provider_response` for error responses: the 401 handling in `env-switch` and `gateways`. Also `blockedKind` on dialogs. |
 | 1.7.0 | `--agent-dir`, and terminals that reopen a session (program resume), which is what `env-switch`'s remembered profile is for. |
+| 1.8.0 | `SessionManager.getCustomSessionDir()` for cross-project daily logs while keeping custom `--session-dir` stores isolated. |
+| 1.9.0 | Model `label` and `rank` in `/model`, `/scoped-models`, and fuzzy `--model` lookups; `samplingParamsByThinkingLevel` in `ProviderModelConfig`; `outputSchema` in `pi.getAllTools()` and codemode `api()`. |
+| 1.11.0 | `ProviderConfig.getDefaultModelId()` for `gateways`'s `defaultModel` selection; literal `@`-prefixed paths in `@` file completion and file tools. |
 
-The daily-log collector uses pi 1.8's custom session-directory getter when exposed by the runtime,
+The daily-log collector uses pi 1.8+'s custom session-directory getter when exposed by the runtime,
 with a current-store-only fallback for narrower SDK contexts.
 
 ## Adding another extension

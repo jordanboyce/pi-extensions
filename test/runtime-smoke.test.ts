@@ -51,7 +51,8 @@ for (const mode of ["entrypoints", "package"] as const) {
 			pi.on("session_start", (event, ctx) => pi.appendEntry("smoke-lifecycle", {
 				reason: event.reason,
 				hasCustomDirectoryGetter: typeof ctx.sessionManager.getCustomSessionDir === "function",
-				toolNames: pi.getAllTools().map((tool) => tool.name)
+				toolNames: pi.getAllTools().map((tool) => tool.name),
+				toolsWithOutputSchema: pi.getAllTools().filter((tool) => tool.outputSchema !== undefined).map((tool) => tool.name)
 			}));
 			pi.registerCommand("smoke-reload", { description: "Test-only reload", handler: async (_args, ctx) => { await ctx.reload(); } });
 		}`);
@@ -111,8 +112,10 @@ for (const mode of ["entrypoints", "package"] as const) {
 				assert.ok(probes.some((e) => e.data?.reason === reason), `no ${reason} lifecycle probe: ${JSON.stringify(probes)}`);
 				assert.equal(probes.at(-1)!.data!.hasCustomDirectoryGetter, true, "real extension context must expose the getter used by daily-log");
 				const toolNames = probes.at(-1)!.data!.toolNames as string[];
+				const withSchema = probes.at(-1)!.data!.toolsWithOutputSchema as string[];
 				for (const name of ["web_fetch", "web_search", "save_note", "save_daily_log"]) {
 					assert.ok(toolNames.includes(name), `missing registered tool ${name}`);
+					assert.ok(withSchema.includes(name), `tool ${name} should expose outputSchema via pi.getAllTools()`);
 				}
 			}
 			await verify("startup");
@@ -135,3 +138,127 @@ for (const mode of ["entrypoints", "package"] as const) {
 		}
 	});
 }
+
+it("registers a LiteLLM gateway with pi 1.9-1.12 fields and selects defaultModel in real pi RPC", { timeout: 60_000 }, async () => {
+	const dir = await mkdtemp(join(process.env.TMPDIR || tmpdir(), "pi-gateway-smoke-"));
+	const agent = join(dir, "agent");
+	const cwd = join(dir, "cwd");
+	await mkdir(agent, { recursive: true });
+	await mkdir(cwd, { recursive: true });
+	const env: NodeJS.ProcessEnv = {};
+	for (const key of ["PATH", "Path", "SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG"]) {
+		if (process.env[key]) env[key] = process.env[key];
+	}
+	Object.assign(env, { PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", INL_GATEWAY_KEY: "test-key-not-sent", TEMP: dir, TMP: dir, TMPDIR: dir });
+	await writeFile(
+		join(agent, "gateways.json"),
+		JSON.stringify({
+			gateways: {
+				"inl-litellm": {
+					name: "INL LiteLLM",
+					baseUrl: "https://litellm.inl.example/v1",
+					apiKey: "$INL_GATEWAY_KEY",
+					kind: "litellm",
+					discover: false,
+					defaultModel: "z-primary-coder",
+					models: {
+						"a-fallback": {
+							label: "fallback",
+							rank: 2,
+							contextWindow: 32768,
+							maxTokens: 8192,
+						},
+						"z-primary-coder": {
+							name: "Primary Coder",
+							label: "INL primary",
+							rank: 0,
+							reasoning: true,
+							thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+							promptCache: { short: 300 },
+							samplingParams: { temperature: 0.7 },
+							samplingParamsByThinkingLevel: { off: { temperature: 0.2 }, high: { temperature: 1.0 } },
+							inputLimits: { images: { resize: { maxWidth: 1568, maxHeight: 1568, jpegQuality: 80 } } },
+							contextWindow: 131072,
+							maxTokens: 16384,
+						},
+					},
+				},
+			},
+		}),
+	);
+	let child: ReturnType<typeof spawn> | undefined;
+	try {
+		const args = [
+			"--mode",
+			"rpc",
+			"--no-session",
+			"--offline",
+			"--no-skills",
+			"--no-prompt-templates",
+			"--no-approve",
+			"--no-extensions",
+			"-e",
+			resolve(repo, "./extensions/gateways/index.ts"),
+		];
+		child = spawn(process.execPath, [cli, ...args], { cwd, env, windowsHide: true, stdio: "pipe" });
+		const closed = once(child, "close");
+		const pending = new Map<string, { resolve: (r: RecordLine) => void; reject: (e: Error) => void }>();
+		const records: RecordLine[] = [];
+		let buffer = "", stderr = "", sequence = 0;
+		child.stderr!.setEncoding("utf8").on("data", (s) => { stderr += s; });
+		child.on("error", (e) => { for (const p of pending.values()) p.reject(e); });
+		child.on("close", () => { for (const p of pending.values()) p.reject(new Error(`pi exited before response: ${stderr}`)); });
+		child.stdout!.setEncoding("utf8").on("data", (s: string) => {
+			buffer += s;
+			let nl: number;
+			while ((nl = buffer.indexOf("\n")) !== -1) {
+				const line = buffer.slice(0, nl).replace(/\r$/, "");
+				buffer = buffer.slice(nl + 1);
+				if (!line) continue;
+				const record = JSON.parse(line) as RecordLine;
+				records.push(record);
+				if (record.type === "response" && record.id) pending.get(record.id)?.resolve(record);
+			}
+		});
+		async function request(type: string, fields: Record<string, unknown> = {}) {
+			const id = `gw-${++sequence}`;
+			const timer = setTimeout(() => pending.get(id)?.reject(new Error(`RPC timeout for ${type}: ${stderr}`)), 25_000);
+			try {
+				const record = await new Promise<RecordLine>((resolve, reject) => {
+					pending.set(id, { resolve, reject });
+					child!.stdin!.write(`${JSON.stringify({ id, type, ...fields })}\n`);
+				});
+				assert.equal(record.success, true, JSON.stringify(record));
+				return record.data!;
+			} finally { clearTimeout(timer); pending.delete(id); }
+		}
+		const state = await request("get_state");
+		const selected = state.model as { provider?: string; id?: string; label?: string; rank?: number; thinkingLevelMap?: Record<string, unknown>; samplingParamsByThinkingLevel?: Record<string, unknown>; promptCache?: Record<string, unknown> } | undefined;
+		assert.equal(selected?.provider, "inl-litellm");
+		assert.equal(selected?.id, "z-primary-coder", "pi 1.11+ getDefaultModelId must pick defaultModel over alphabetically first a-fallback");
+		assert.equal(selected?.label, "INL primary");
+		assert.equal(selected?.rank, 0);
+		assert.deepEqual(selected?.thinkingLevelMap, { minimal: null, xhigh: "xhigh" });
+		assert.deepEqual(selected?.samplingParamsByThinkingLevel, { off: { temperature: 0.2 }, high: { temperature: 1.0 } });
+		assert.deepEqual(selected?.promptCache, { short: 300 });
+
+		const { models } = await request("get_available_models");
+		const gwModels = (models as { provider: string; id: string; label?: string; rank?: number }[]).filter((m) => m.provider === "inl-litellm");
+		assert.deepEqual(
+			gwModels.map((m) => ({ id: m.id, label: m.label, rank: m.rank })),
+			[
+				{ id: "z-primary-coder", label: "INL primary", rank: 0 },
+				{ id: "a-fallback", label: "fallback", rank: 2 },
+			],
+		);
+		assert.equal(records.filter((r) => r.type === "extension_error").length, 0);
+		assert.equal(records.filter((r) => r.type === "agent_start").length, 0);
+		child.stdin!.end();
+		const exitTimer = setTimeout(() => child!.kill(), 10_000);
+		try { assert.equal((await closed)[0], 0, stderr); } finally { clearTimeout(exitTimer); }
+		assert.equal(stderr, "");
+	} finally {
+		if (child && child.exitCode === null) { const closed = once(child, "close"); child.kill(); await closed; }
+		await rm(dir, { recursive: true, force: true });
+	}
+});

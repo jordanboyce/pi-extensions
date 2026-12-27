@@ -116,17 +116,30 @@ export function expandEnvAndHome(p: string, home: string, env: Record<string, st
 
 /**
  * Cleans a file path typed, pasted, or dragged into the terminal: strips surrounding quotes,
- * a leading `@`, and POSIX backslash-escaped spaces/chars off Windows, then resolves against `cwd`.
+ * POSIX backslash-escaped spaces/chars off Windows, and a legacy leading `@` (preferring a literal
+ * `@`-prefixed path when `exists` confirms it exists, matching pi 1.11+ path rules), then resolves
+ * against `cwd`.
  */
-export function resolveUserPath(raw: string, cwd: string, home: string, env: Record<string, string | undefined>, platform: string): string {
+export function resolveUserPath(
+	raw: string,
+	cwd: string,
+	home: string,
+	env: Record<string, string | undefined>,
+	platform: string,
+	exists?: (candidate: string) => boolean,
+): string {
 	const P = pathFor(platform);
 	let s = raw.trim();
 	if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
 		s = s.slice(1, -1).trim();
 	}
-	if (s.startsWith("@")) s = s.slice(1);
 	if (platform !== "win32" && s.includes("\\")) {
 		s = s.replace(/\\(.)/g, "$1");
+	}
+	if (s.startsWith("@")) {
+		const literal = P.resolve(cwd, expandEnvAndHome(s, home, env, platform));
+		if (exists?.(literal)) return literal;
+		s = s.slice(1);
 	}
 	const expanded = expandEnvAndHome(s, home, env, platform);
 	return P.resolve(cwd, expanded);

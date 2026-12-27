@@ -442,7 +442,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 				}
 				case "use": {
 					let name = rest[0];
-					if (!name && ctx.hasUI && config) name = (await ctx.ui.select("Env profile", Object.keys(config.profiles))) ?? "";
+					if (!name && ctx.hasUI && config) name = (await ctx.ui.select("Env profile", Object.keys(config.profiles), { blockedKind: "question" })) ?? "";
 					if (!name) {
 						ctx.ui.notify("Usage: /env use <profile>", "warning");
 						return;

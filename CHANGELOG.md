@@ -2,6 +2,46 @@
 
 Pi reads this file after `pi update` and shows the entries newer than the version it last saw.
 
+## [0.7.0] - 2026-12-27
+
+Upgrades the package to pi `1.12.0` (`>=1.12.0 <2`) and expands `gateways` for LiteLLM proxies and
+self-hosted model deployments (vLLM, SGLang, Ollama) using pi `1.9`–`1.12` provider features.
+
+### Added
+
+- **gateways**: full support for pi `1.9`–`1.12` model and provider configuration in `gateways.json`:
+  - `defaultModel` on a gateway wires into pi `1.11`'s `getDefaultModelId()`, so fresh sessions pick
+    your preferred gateway model instead of whichever ID sorts first.
+  - `label` and `rank` (pi `1.9`) on `defaults` and `models` entries to badge models in `/model` /
+    `/scoped-models` and rank primary coding models ahead of fallback models.
+  - `thinkingLevelMap`, `samplingParams`, and `samplingParamsByThinkingLevel` (fixed in pi `1.9`'s
+    `ProviderModelConfig`) for reasoning models on LiteLLM and self-hosted vLLM/SGLang servers.
+  - `promptCache` (`short`/`long` lifetimes in seconds) for pi cache warming through LiteLLM,
+    `inputLimits` (cache-safe image resize and request limits), `authHeader`, and per-model `api`
+    (including `"google-generative-ai"`), `baseUrl` (`${VAR}` interpolated), and `headers`.
+  - LiteLLM `/model_group/info` discovery now reads prompt-cache read/write token costs and
+    `max_tokens` fallbacks; `/v1/models` reads `max_output_tokens` when present.
+  - `/gateways` status reports the configured `defaultModel` (and flags it if missing from the
+    listed catalog).
+- **docs**: source-backed [pi 1.12 upgrade review](docs/pi-1.12-upgrade.md).
+
+### Changed
+
+- **pi 1.12.0**: pinned `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, and
+  `@earendil-works/pi-tui` to `1.12.0` (`>=1.12.0 <2` peers), resolving upstream `semver` and
+  `minimatch` advisories (`0` npm audit vulnerabilities).
+- **gateways**: updated reserved built-in provider IDs through pi `1.12` (including `radius`,
+  `google-ai-ultra`, `deepseek`, `nvidia`, `opencode`, etc.) and aborted stale-cache background
+  refreshes cleanly on `session_shutdown`.
+- **env-switch** & **notes-sync**: updated `PROVIDER_ENV` with newer built-in provider env vars for
+  `auth.json` shadowing hints and added `blockedKind: "question"` on interactive dialogs.
+
+### Fixed
+
+- **screenshots** & **patch**: align with pi `1.11` (`#12758`) so literal `@`-prefixed paths (such
+  as `@assets/diagram.png` or `@patches/fix.patch`) match directly before falling back to legacy
+  leading-`@` stripping.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added
