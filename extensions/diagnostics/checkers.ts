@@ -50,6 +50,8 @@ const TSC: Checker = {
 	format: "tsc",
 };
 
+const SHELLCHECK: Checker = { name: "shellcheck", command: "shellcheck -f gcc {file}", format: "generic" };
+
 export const DEFAULT_CHECKERS: Readonly<Record<string, Checker[]>> = {
 	".ts": [TSC],
 	".tsx": [TSC],
@@ -57,10 +59,14 @@ export const DEFAULT_CHECKERS: Readonly<Record<string, Checker[]>> = {
 	".cts": [TSC],
 	".py": [
 		{ name: "pyright", command: "pyright {file}", marker: "pyproject.toml", format: "pyright" },
+		{ name: "ruff", command: "ruff check --output-format concise {file}", marker: "pyproject.toml", format: "generic" },
 		{ name: "pyflakes", command: "python -m pyflakes {file}", format: "generic" },
 		{ name: "pyflakes", command: "python3 -m pyflakes {file}", format: "generic" },
 	],
 	".go": [{ name: "go vet", command: "go vet ./...", marker: "go.mod", format: "generic" }],
+	".rs": [{ name: "cargo check", command: "cargo check --message-format short", marker: "Cargo.toml", format: "generic" }],
+	".sh": [SHELLCHECK],
+	".bash": [SHELLCHECK],
 };
 
 export const DEFAULTS: Readonly<DiagnosticsConfig> = {
@@ -533,7 +539,7 @@ function validateChecker(raw: unknown, where: string): { checker?: Checker; erro
 	return { checker };
 }
 
-const CONFIG_KEYS = new Set(["enabled", "timeoutMs", "debounceMs", "maxLines", "maxBufferBytes", "checkers"]);
+const CONFIG_KEYS = new Set(["$schema", "enabled", "timeoutMs", "debounceMs", "maxLines", "maxBufferBytes", "checkers"]);
 
 /**
  * Coerces a parsed config file into a full config (user checkers merged over the defaults;
@@ -542,6 +548,7 @@ const CONFIG_KEYS = new Set(["enabled", "timeoutMs", "debounceMs", "maxLines", "
 export function validateConfig(raw: unknown): { config?: DiagnosticsConfig; error?: string } {
 	if (!isRecord(raw)) return { error: "config must be a JSON object" };
 	for (const k of Object.keys(raw)) if (!CONFIG_KEYS.has(k)) return { error: `unknown key "${k}"` };
+	if (raw.$schema !== undefined && typeof raw.$schema !== "string") return { error: `"$schema" must be a string` };
 	if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") return { error: `"enabled" must be true or false` };
 	const nums: Partial<Record<"timeoutMs" | "debounceMs" | "maxLines" | "maxBufferBytes", number>> = {};
 	for (const k of ["timeoutMs", "debounceMs", "maxLines", "maxBufferBytes"] as const) {

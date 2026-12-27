@@ -287,6 +287,18 @@ describe("validateConfig", () => {
 		assert.equal(r.config!.checkers[".tsx"], undefined);
 		assert.equal(r.config!.checkers[".rs"]![0]!.timeoutMs, 60000);
 	});
+
+	it("ships default checkers for ruff, cargo check, and shellcheck and accepts $schema", () => {
+		const r = validateConfig({ $schema: "./schemas/diagnostics.schema.json" });
+		assert.equal(r.error, undefined);
+		assert.deepEqual(
+			r.config!.checkers[".py"]!.map((c) => c.name),
+			["pyright", "ruff", "pyflakes", "pyflakes"],
+		);
+		assert.equal(r.config!.checkers[".rs"]![0]!.name, "cargo check");
+		assert.equal(r.config!.checkers[".sh"]![0]!.name, "shellcheck");
+		assert.equal(r.config!.checkers[".bash"]![0]!.name, "shellcheck");
+	});
 });
 
 describe("classifyExec", () => {

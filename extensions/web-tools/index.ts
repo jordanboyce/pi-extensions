@@ -86,6 +86,14 @@ const searchOutput = Type.Object({
 });
 
 export default function webTools(pi: ExtensionAPI) {
+	async function runCommand(line: string): Promise<string> {
+		const win = process.platform === "win32";
+		const r = await pi.exec(win ? "cmd.exe" : "sh", win ? ["/d", "/s", "/c", line] : ["-c", line], { timeout: 15_000, maxBuffer: 64 << 10 });
+		if (r.truncated) throw new Error("header command printed more than 64 KiB; that is not a header value");
+		if (r.code !== 0) throw new Error(`header command exited ${r.code}`);
+		return r.stdout;
+	}
+
 	pi.registerTool({
 		name: "web_fetch",
 		label: "Web fetch",
@@ -115,7 +123,7 @@ export default function webTools(pi: ExtensionAPI) {
 			const fetchCfg = config.fetch ?? {};
 			const ceiling = fetchCfg.maxChars ?? FETCH_DEFAULTS.maxChars;
 			const maxChars = Math.min(params.maxChars ?? ceiling, ceiling);
-			const page = await fetchPage(params.url, fetchCfg, { fetch: realFetch, lookup: dnsLookup, proxied, signal });
+			const page = await fetchPage(params.url, fetchCfg, { fetch: realFetch, lookup: dnsLookup, proxied, signal, env: process.env, runCommand });
 			const body = truncateText(page.text, maxChars);
 			let fullTextPath: string | undefined;
 			if (body.truncated) {

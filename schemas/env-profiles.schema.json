@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/jordanboyce/pi-extensions/main/schemas/env-profiles.schema.json",
+  "title": "pi-env-switch configuration",
+  "description": "Configuration for ~/.pi/agent/env-profiles.json (per-repo environment profiles, redaction, and leak/command guards).",
+  "type": "object",
+  "required": ["profiles"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "default": { "type": "string", "description": "Fallback profile name when no rule, pin, env var, or flag matches." },
+    "redact": { "type": "boolean", "default": true },
+    "leakGuard": { "type": "boolean", "default": true },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": { "type": "string" },
+          "warn": { "type": "string" },
+          "env": {
+            "type": "object",
+            "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+            "additionalProperties": { "type": "string" }
+          },
+          "unset": { "type": "array", "items": { "type": "string" } },
+          "redact": { "type": "array", "items": { "type": "string" } },
+          "guard": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["profile"],
+        "properties": {
+          "profile": { "type": "string" },
+          "remote": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+          "remoteName": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+          "path": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+          "repo": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] }
+        }
+      }
+    }
+  }
+}

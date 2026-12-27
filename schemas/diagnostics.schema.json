@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/jordanboyce/pi-extensions/main/schemas/diagnostics.schema.json",
+  "title": "pi-diagnostics configuration",
+  "description": "Configuration for ~/.pi/agent/diagnostics.json (post-edit and post-patch type checkers / linters).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "enabled": { "type": "boolean", "default": true },
+    "timeoutMs": { "type": "integer", "minimum": 1, "default": 20000 },
+    "debounceMs": { "type": "integer", "minimum": 0, "default": 300 },
+    "maxLines": { "type": "integer", "minimum": 1, "default": 20 },
+    "maxBufferBytes": { "type": "integer", "minimum": 4096, "default": 4194304 },
+    "checkers": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "boolean", "const": false },
+          { "type": "null" },
+          { "$ref": "#/$defs/checker" },
+          { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/checker" } }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "checker": {
+      "type": "object",
+      "required": ["command"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "command": { "type": "string", "minLength": 1 },
+        "marker": { "type": "string", "minLength": 1 },
+        "fallback": { "type": "string", "minLength": 1 },
+        "format": { "type": "string", "enum": ["tsc", "pyright", "generic"], "default": "generic" },
+        "filter": { "type": "boolean", "default": true },
+        "timeoutMs": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

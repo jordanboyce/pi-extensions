@@ -22,17 +22,23 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import {
+	budgetNotice,
 	type Cache,
 	cacheEntry,
+	type ChatModelDefinition,
 	emptyCache,
 	DEFAULTS,
 	describeFailure,
 	discover,
 	type Discovery,
 	type FetchLike,
+	type FetchPostLike,
 	formatDuration,
+	formatProbeReport,
 	fromCache,
+	type GatewayApi,
 	type GatewayConfig,
+	gatewayEnvVars,
 	GatewayHttpError,
 	type GatewaysConfig,
 	interpolateUrl,
@@ -40,6 +46,7 @@ import {
 	keyHelp,
 	keySource,
 	parseCache,
+	probeGatewayModel,
 	proxyFor,
 	redactUrl,
 	resolveKeySpec,
@@ -104,6 +111,7 @@ interface State {
 	keyRejected: boolean;
 	lastRejectNotice: number;
 	expiryNoticed: boolean;
+	budgetNoticed: boolean;
 }
 
 export default async function gateways(pi: ExtensionAPI) {
@@ -116,7 +124,7 @@ export default async function gateways(pi: ExtensionAPI) {
 
 	for (const [id, gw] of Object.entries(config.gateways)) {
 		if (gw.enabled === false) continue;
-		const state: State = { id, gw, live: false, keyRejected: false, lastRejectNotice: 0, expiryNoticed: false };
+		const state: State = { id, gw, live: false, keyRejected: false, lastRejectNotice: 0, expiryNoticed: false, budgetNoticed: false };
 		try {
 			state.baseUrl = interpolateUrl(gw.baseUrl, process.env);
 			const entry = cache.catalogs[id];
@@ -285,15 +293,26 @@ export default async function gateways(pi: ExtensionAPI) {
 
 	// -- notices ----------------------------------------------------------------
 
-	/** Things worth saying once: a key about to expire, a gateway with nothing to list. */
+	/** Things worth saying once: a key about to expire, a LiteLLM key nearing budget, a gateway with nothing to list. */
 	function flushNotices(ctx: ExtensionContext): void {
 		const warnDays = config.warnKeyExpiryDays ?? DEFAULTS.warnKeyExpiryDays;
+		const warnBudget = config.warnBudgetPercent ?? DEFAULTS.warnBudgetPercent;
 		for (const state of states.values()) {
-			if (state.expiryNoticed) continue;
-			const notice = keyExpiryNotice(state.gw.name ?? state.id, state.discovery?.keyInfo, new Date(), warnDays);
-			if (!notice) continue;
-			state.expiryNoticed = true;
-			ctx.ui.notify(`gateways: ${notice} ${keyHelp(state.id, state.gw.apiKey)}`, "warning");
+			const label = state.gw.name ?? state.id;
+			if (!state.expiryNoticed) {
+				const notice = keyExpiryNotice(label, state.discovery?.keyInfo, new Date(), warnDays);
+				if (notice) {
+					state.expiryNoticed = true;
+					ctx.ui.notify(`gateways: ${notice} ${keyHelp(state.id, state.gw.apiKey)}`, "warning");
+				}
+			}
+			if (!state.budgetNoticed) {
+				const notice = budgetNotice(label, state.discovery?.keyInfo, warnBudget);
+				if (notice) {
+					state.budgetNoticed = true;
+					ctx.ui.notify(`gateways: ${notice}`, "warning");
+				}
+			}
 		}
 	}
 
@@ -324,16 +343,59 @@ export default async function gateways(pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", (_event, ctx) => {
-		flushNotices(ctx); // the background refresh may have learned the expiry after session_start
+		flushNotices(ctx); // the background refresh may have learned the expiry/budget after session_start
 	});
 
 	// env-switch (same package, loaded first) re-reads a profile's rotating values on a 401 and
 	// announces what changed. When it has just replaced this gateway's key, a second notice telling
 	// the user to do that would be wrong.
 	const envChangedAt = new Map<string, number>();
-	pi.events.on("env-switch:changed", (data) => {
+	pi.events?.on("env-switch:changed", (data) => {
 		const names = (data as { names?: unknown } | undefined)?.names;
 		if (Array.isArray(names)) for (const n of names) if (typeof n === "string") envChangedAt.set(n, Date.now());
+	});
+
+	// When env-switch activates or switches a profile (e.g. /env use inl or /env reload), re-evaluate
+	// affected gateways (baseUrl interpolation, stale 401 state, and background catalog refresh).
+	pi.events?.on("env-switch:activated", (data) => {
+		const names = (data as { names?: unknown } | undefined)?.names;
+		const changed = new Set(Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : []);
+		const proxyTouched = [...changed].some((n) => /^(?:https?_proxy|no_proxy)$/i.test(n));
+		for (const state of states.values()) {
+			const refs = gatewayEnvVars(state.gw);
+			const relevant = proxyTouched || refs.some((r) => changed.has(r)) || (!state.baseUrl && refs.length > 0);
+			if (!relevant) continue;
+			try {
+				const nextUrl = interpolateUrl(state.gw.baseUrl, process.env);
+				if (nextUrl !== state.baseUrl) {
+					state.baseUrl = nextUrl;
+					state.error = undefined;
+				}
+			} catch (e) {
+				state.baseUrl = undefined;
+				state.error = `baseUrl: ${(e as Error).message}`;
+				continue;
+			}
+			state.keyRejected = false;
+			state.expiryNoticed = false;
+			state.budgetNoticed = false;
+			if (state.gw.discover === false) {
+				try {
+					pi.registerProvider(state.id, providerConfig(state));
+				} catch {
+					// /gateways reports details
+				}
+				continue;
+			}
+			void refresh(state, { timeoutMs, signal: shutdownController.signal }).then((ok) => {
+				if (!ok || shutdownController.signal.aborted) return;
+				try {
+					pi.registerProvider(state.id, providerConfig(state));
+				} catch {
+					// /gateways reports details
+				}
+			});
+		}
 	});
 
 	// Pi 1.6.1 reports error responses here too. A 401 from a gateway is, nearly always, a rotated
@@ -399,7 +461,10 @@ export default async function gateways(pi: ExtensionAPI) {
 			const left = info.expires.getTime() - Date.now();
 			lines.push(`  key ${left > 0 ? `expires in ${formatDuration(left)}` : `expired ${formatDuration(left)} ago`} (${info.expires.toISOString().slice(0, 16).replace("T", " ")} UTC)`);
 		}
-		if (info?.maxBudget !== undefined && info.spend !== undefined) lines.push(`  budget: $${info.spend.toFixed(2)} of $${info.maxBudget.toFixed(2)} spent`);
+		if (info?.maxBudget !== undefined && info.spend !== undefined) {
+			const pct = info.maxBudget > 0 ? ` (${Math.round((info.spend / info.maxBudget) * 100)}%)` : "";
+			lines.push(`  budget: $${info.spend.toFixed(2)} of $${info.maxBudget.toFixed(2)} spent${pct}`);
+		}
 		if (state.gw.discover === false) lines.push("  discovery: off");
 		else if (state.error) lines.push(`  last refresh failed: ${state.error}`);
 		return lines;
@@ -418,16 +483,106 @@ export default async function gateways(pi: ExtensionAPI) {
 		return `Network: ${parts.join(", ")}`;
 	}
 
+	async function runProbe(rest: string, ctx: ExtensionContext): Promise<void> {
+		const parts = rest.trim().split(/\s+/).filter(Boolean);
+		let gwId: string | undefined;
+		let modelId: string | undefined;
+		if (!parts.length) {
+			if (ctx.model && states.has(ctx.model.provider)) {
+				gwId = ctx.model.provider;
+				modelId = ctx.model.id;
+			} else if (states.size === 1) {
+				gwId = [...states.keys()][0];
+			} else {
+				ctx.ui.notify("Usage: /gateways test <gateway>[/<model>]  (or select a gateway model first)", "warning");
+				return;
+			}
+		} else if (parts.length === 1 && parts[0]!.includes("/")) {
+			const slash = parts[0]!.indexOf("/");
+			gwId = parts[0]!.slice(0, slash);
+			modelId = parts[0]!.slice(slash + 1) || undefined;
+		} else {
+			gwId = parts[0];
+			modelId = parts[1];
+		}
+
+		const state = gwId ? states.get(gwId) : undefined;
+		if (!state) {
+			ctx.ui.notify(`gateways: unknown gateway "${gwId}". Known: ${[...states.keys()].join(", ")}`, "error");
+			return;
+		}
+		if (!state.baseUrl) {
+			ctx.ui.notify(`gateways: ${state.id} is not registered (${state.error})`, "error");
+			return;
+		}
+
+		const chatModels = safeModels(state).filter((m): m is ChatModelDefinition => !m.type || m.type === "chat");
+		const target = modelId ? chatModels.find((m) => m.id === modelId) : chatModels.find((m) => m.id === state.gw.defaultModel) ?? chatModels[0];
+		const targetId = modelId ?? target?.id;
+		if (!targetId) {
+			ctx.ui.notify(`gateways: no chat models listed for ${state.id}. Pass a model id explicitly: /gateways test ${state.id}/<model>`, "warning");
+			return;
+		}
+
+		const api: GatewayApi = target?.api ?? state.gw.api ?? "openai-completions";
+		const targetBaseUrl = target?.baseUrl ?? state.baseUrl;
+		let key: string | undefined;
+		try {
+			key = (await ctx.modelRegistry.getApiKeyForProvider(state.id)) ?? (await resolveKeySpec(state.gw.apiKey, keyDeps));
+		} catch {
+			key = await resolveKeySpec(state.gw.apiKey, keyDeps).catch(() => undefined);
+		}
+		const headers: Record<string, string> = {};
+		for (const [hName, spec] of Object.entries({ ...state.gw.headers, ...target?.headers })) {
+			const value = await resolveKeySpec(spec, keyDeps).catch(() => undefined);
+			if (value) headers[hName] = value;
+		}
+
+		const signal = ctx.signal;
+		const signals = [AbortSignal.timeout(Math.max(timeoutMs, 15_000))];
+		if (signal) signals.push(signal);
+		const result = await probeGatewayModel(targetBaseUrl, api, targetId, {
+			fetch: fetch as unknown as FetchPostLike,
+			key,
+			headers,
+			authHeader: state.gw.authHeader,
+			signal: AbortSignal.any(signals),
+			env: process.env,
+		});
+		if (signal?.aborted) {
+			ctx.ui.notify("gateways: test cancelled.", "info");
+			return;
+		}
+		ctx.ui.notify(formatProbeReport(state.id, result), result.ok && !result.recommendations.length ? "info" : "warning");
+	}
+
 	pi.registerCommand("gateways", {
-		description: "Model gateways (LiteLLM, vLLM, ...): /gateways [status|refresh]",
+		description: "Model gateways (LiteLLM, vLLM, ...): /gateways [status|refresh|test [<gateway>[/<model>]]]",
 		getArgumentCompletions: (prefix) => {
-			const subs = ["status", "refresh"].filter((s) => s.startsWith(prefix));
+			const trimmed = prefix.trimStart();
+			if (/^test\s+/i.test(trimmed)) {
+				const query = trimmed.slice(4).trimStart().toLowerCase();
+				const items: { value: string; label: string }[] = [];
+				for (const state of states.values()) {
+					if (state.id.toLowerCase().startsWith(query)) items.push({ value: `test ${state.id}`, label: state.id });
+					for (const m of safeModels(state)) {
+						if (m.type && m.type !== "chat") continue;
+						const spec = `${state.id}/${m.id}`;
+						if (spec.toLowerCase().includes(query)) items.push({ value: `test ${spec}`, label: spec });
+					}
+				}
+				return items.length ? items.slice(0, 20) : null;
+			}
+			const subs = ["status", "refresh", "test"].filter((s) => s.startsWith(trimmed.toLowerCase()));
 			return subs.length ? subs.map((s) => ({ value: s, label: s })) : null;
 		},
 		handler: async (args, ctx) => {
-			const sub = args.trim() || "status";
-			if (sub !== "status" && sub !== "refresh") {
-				ctx.ui.notify("Usage: /gateways [status|refresh]", "warning");
+			const trimmed = args.trim();
+			const firstSpace = trimmed.search(/\s/);
+			const sub = (firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace)) || "status";
+			const rest = firstSpace === -1 ? "" : trimmed.slice(firstSpace).trim();
+			if (sub !== "status" && sub !== "refresh" && sub !== "test") {
+				ctx.ui.notify("Usage: /gateways [status|refresh|test [<gateway>[/<model>]]]", "warning");
 				return;
 			}
 			if (loaded.error) {
@@ -436,6 +591,10 @@ export default async function gateways(pi: ExtensionAPI) {
 			}
 			if (!states.size) {
 				ctx.ui.notify(`No gateways configured. Create ${configPath()}${existsSync(configPath()) ? " entries" : ""} (see gateways.example.json), then /reload.`, "info");
+				return;
+			}
+			if (sub === "test") {
+				await runProbe(rest, ctx);
 				return;
 			}
 			if (sub === "refresh") {
@@ -464,7 +623,10 @@ export default async function gateways(pi: ExtensionAPI) {
 					ctx.ui.notify("gateways: refresh cancelled.", "info");
 					return;
 				}
-				for (const state of states.values()) state.expiryNoticed = false;
+				for (const state of states.values()) {
+					state.expiryNoticed = false;
+					state.budgetNoticed = false;
+				}
 			}
 			const failed = [...states.values()].some((s) => s.error || s.keyRejected);
 			ctx.ui.notify([...[...states.values()].flatMap(describe), network()].join("\n"), failed ? "warning" : "info");

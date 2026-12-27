@@ -2,6 +2,39 @@
 
 Pi reads this file after `pi update` and shows the entries newer than the version it last saw.
 
+## [0.8.0] - 2026-12-27
+
+### Added
+
+- **gateways**:
+  - Named model `preset`s (`litellm-claude`, `litellm-claude-5`, `vllm-qwen3`, `vllm-deepseek`,
+    `vllm-openai`) for LiteLLM proxies and self-hosted vLLM/SGLang models, overridable per field.
+  - `/gateways test [<gateway>[/<model>]]` sends a tiny non-destructive probe request to verify
+    auth, `max_completion_tokens` vs `max_tokens`, tool-calling acceptance, usage reporting, and
+    latency, with actionable `compat` hints.
+  - Proactive LiteLLM budget warnings (`warnBudgetPercent`, default `80%`) with budget spend
+    persisted in the offline catalog cache and percentage shown in `/gateways`.
+  - Mixed-operation model entries (`"type": "classifier"` and `"type": "image"` with explicit
+    `api`) in `gateways.json` alongside chat models (pi `1.11+`).
+  - Automatic background refresh when `env-switch` activates or switches a profile affecting a
+    gateway's env vars or proxy settings.
+- **web-tools**: per-host authenticated request headers (`fetch.headers`, keyed by host glob,
+  resolving `$VAR`/`${VAR}`/`!command`) applied strictly per redirect hop so tokens never cross
+  hosts on redirects.
+- **diagnostics**: default checkers for `ruff` (Python), `cargo check` (Rust), and `shellcheck`
+  (`.sh`/`.bash`), plus automatic checks on files touched by `/patch` (`patch:applied`).
+- **git-context**: listens to `patch:applied` to refresh footer status and injected git context
+  immediately after `/patch` lands changes.
+- **schemas & CI**: JSON Schemas in `schemas/` (`gateways`, `env-profiles`, `web-tools`,
+  `diagnostics`), `$schema` key support across config validators, and cross-platform (Linux +
+  Windows) GitHub Actions CI.
+
+### Changed
+
+- **env-switch**: redaction (`redactText`) and leak guard (`findSecretLeak`) now also detect
+  URL-encoded and base64 / base64url encodings of active secrets; profile activation and `/env off`
+  emit `env-switch:activated` so peer extensions stay in sync.
+
 ## [0.7.0] - 2026-12-27
 
 Upgrades the package to pi `1.12.0` (`>=1.12.0 <2`) and expands `gateways` for LiteLLM proxies and

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/jordanboyce/pi-extensions/main/schemas/web-tools.schema.json",
+  "title": "pi-web-tools configuration",
+  "description": "Configuration for ~/.pi/agent/web-tools.json (web_fetch policy, per-host auth headers, and web_search provider).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "fetch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeoutMs": { "type": "integer", "minimum": 1000, "default": 20000 },
+        "maxBytes": { "type": "integer", "minimum": 1024, "default": 2097152 },
+        "maxChars": { "type": "integer", "minimum": 500, "default": 40000 },
+        "allowPrivate": { "type": "boolean", "default": false },
+        "privateHosts": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "allow": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "deny": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "userAgent": { "type": "string", "minLength": 1 },
+        "headers": {
+          "type": "object",
+          "description": "Per-host extra headers keyed by host glob (e.g. \"*.inl.gov\"). Values accept literals, $VAR/${VAR}, or !command.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        }
+      }
+    },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "type": "string", "enum": ["brave", "tavily", "searxng"], "default": "brave" },
+        "apiKeyEnv": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "count": { "type": "integer", "minimum": 1, "maximum": 20, "default": 5 },
+        "endpoint": { "type": "string", "pattern": "^https?://" },
+        "params": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    }
+  }
+}

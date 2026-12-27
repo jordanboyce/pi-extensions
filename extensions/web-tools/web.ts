@@ -34,6 +34,12 @@ export interface FetchConfig {
 	deny?: string[];
 	/** User-Agent header. */
 	userAgent?: string;
+	/**
+	 * Per-host extra request headers (keyed by host glob, e.g. `"gitlab.inl.gov"` or `"*.inl.gov"`).
+	 * Values resolve like pi's `apiKey`: literal, `$VAR` / `${VAR}`, or `!command`. Applied per
+	 * redirect hop against that hop's host only so credentials never cross hosts on redirects.
+	 */
+	headers?: Record<string, Record<string, string>>;
 }
 
 export interface SearchConfig {
@@ -57,11 +63,17 @@ export interface SearchConfig {
 }
 
 export interface WebToolsConfig {
+	$schema?: string;
 	fetch?: FetchConfig;
 	search?: SearchConfig;
 }
 
-export const FETCH_DEFAULTS: Required<Omit<FetchConfig, "allow" | "deny" | "privateHosts">> & { allow: string[]; deny: string[]; privateHosts: string[] } = {
+export const FETCH_DEFAULTS: Required<Omit<FetchConfig, "allow" | "deny" | "privateHosts" | "headers">> & {
+	allow: string[];
+	deny: string[];
+	privateHosts: string[];
+	headers: Record<string, Record<string, string>>;
+} = {
 	timeoutMs: 20_000,
 	maxBytes: 2 * 1024 * 1024,
 	maxChars: 40_000,
@@ -70,6 +82,7 @@ export const FETCH_DEFAULTS: Required<Omit<FetchConfig, "allow" | "deny" | "priv
 	allow: [],
 	deny: [],
 	userAgent: "pi-web-tools/0.1 (+https://pi.dev)",
+	headers: {},
 };
 
 export const MAX_REDIRECTS = 5;
@@ -111,8 +124,9 @@ function isStringArray(v: unknown): v is string[] {
 
 export function validateConfig(raw: unknown): { config?: WebToolsConfig; error?: string } {
 	if (!isPlainObject(raw)) return { error: "config must be a JSON object" };
+	if (raw.$schema !== undefined && typeof raw.$schema !== "string") return { error: '"$schema" must be a string' };
 	for (const key of Object.keys(raw)) {
-		if (key !== "fetch" && key !== "search") return { error: `unknown key "${key}" (expected "fetch" and/or "search")` };
+		if (key !== "fetch" && key !== "search" && key !== "$schema") return { error: `unknown key "${key}" (expected "fetch" and/or "search")` };
 	}
 	if (raw.fetch !== undefined) {
 		if (!isPlainObject(raw.fetch)) return { error: '"fetch" must be an object' };
@@ -130,6 +144,15 @@ export function validateConfig(raw: unknown): { config?: WebToolsConfig; error?:
 			if (f[key] !== undefined && !isStringArray(f[key])) return { error: `fetch.${key} must be an array of host globs` };
 		}
 		if (f.userAgent !== undefined && (typeof f.userAgent !== "string" || !f.userAgent)) return { error: "fetch.userAgent must be a non-empty string" };
+		if (f.headers !== undefined) {
+			if (!isPlainObject(f.headers)) return { error: "fetch.headers must map host globs to header maps" };
+			for (const [hostGlob, map] of Object.entries(f.headers)) {
+				if (!hostGlob.trim()) return { error: "fetch.headers host glob cannot be empty" };
+				if (!isPlainObject(map) || !Object.values(map).every((v) => typeof v === "string")) {
+					return { error: `fetch.headers["${hostGlob}"] must map header names to strings` };
+				}
+			}
+		}
 		for (const key of Object.keys(f)) {
 			if (!(key in FETCH_DEFAULTS)) return { error: `unknown key fetch.${key}` };
 		}
@@ -393,6 +416,47 @@ export type FetchLike = (url: string, init?: FetchInit) => Promise<FetchResponse
 export interface FetchDeps extends PolicyDeps {
 	fetch: FetchLike;
 	signal?: AbortSignal;
+	/** Environment used to resolve `$VAR` / `${VAR}` in `fetch.headers`. */
+	env?: Record<string, string | undefined>;
+	/** Shell runner used to resolve `!command` in `fetch.headers`. */
+	runCommand?: (commandLine: string) => Promise<string>;
+}
+
+/** Resolves a header value spec (`!command`, `$VAR`/`${VAR}`, `$$`, `$!`, or literal). Empty resolves to undefined. */
+export async function resolveHeaderSpec(
+	spec: string,
+	deps: { env?: Record<string, string | undefined>; runCommand?: (line: string) => Promise<string> },
+): Promise<string | undefined> {
+	if (!spec) return undefined;
+	if (spec.startsWith("!")) {
+		if (!deps.runCommand) throw new Error(`header command "${spec.slice(1).trim()}" cannot run without a command runner`);
+		return (await deps.runCommand(spec.slice(1).trim())).trim() || undefined;
+	}
+	const env = deps.env ?? {};
+	const out = spec.replace(/\$(\$|!|\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g, (_m, all: string, braced?: string, bare?: string) => {
+		if (all === "$" || all === "!") return all;
+		return env[braced ?? bare!] ?? "";
+	});
+	return out.trim() || undefined;
+}
+
+/** Resolves configured `fetch.headers` matching `host` only (never forwarded to other hosts on redirect). */
+export async function resolveHostHeaders(
+	host: string,
+	hostHeaders: Record<string, Record<string, string>> | undefined,
+	deps: { env?: Record<string, string | undefined>; runCommand?: (line: string) => Promise<string> },
+): Promise<Record<string, string>> {
+	const out: Record<string, string> = {};
+	if (!hostHeaders) return out;
+	const clean = host.replace(/^\[|\]$/g, "").toLowerCase();
+	for (const [glob, map] of Object.entries(hostHeaders)) {
+		if (!hostGlobToRegExp(glob).test(clean)) continue;
+		for (const [name, spec] of Object.entries(map)) {
+			const val = await resolveHeaderSpec(spec, deps);
+			if (val) out[name] = val;
+		}
+	}
+	return out;
 }
 
 export type ContentKind = "html" | "markdown" | "text" | "json";
@@ -486,6 +550,7 @@ export async function fetchPage(rawUrl: string, cfg: FetchConfig, deps: FetchDep
 	let url = await checkUrl(rawUrl, cfg, deps);
 	let redirects = 0;
 	for (;;) {
+		const extraHeaders = await resolveHostHeaders(url.hostname, cfg.headers, deps);
 		let res: FetchResponseLike;
 		try {
 			res = await deps.fetch(url.href, {
@@ -496,6 +561,7 @@ export async function fetchPage(rawUrl: string, cfg: FetchConfig, deps: FetchDep
 					"User-Agent": cfg.userAgent ?? FETCH_DEFAULTS.userAgent,
 					Accept: "text/html, application/xhtml+xml, text/markdown, text/plain, application/json;q=0.9, */*;q=0.5",
 					"Accept-Language": "en",
+					...extraHeaders,
 				},
 			});
 		} catch (e) {

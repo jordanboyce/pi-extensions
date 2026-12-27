@@ -496,6 +496,63 @@ describe("against a local server", () => {
 		const many = await searchWeb("pi", 500, { provider: "tavily", apiKeyEnv: "MY_TAVILY", endpoint: `${base}/search/tavily` }, { fetch: realFetch, env: { MY_TAVILY: "tavily-key" } });
 		assert.equal(many.length, 20);
 	});
+	it("sends per-host authenticated headers only to matching hosts and strips them across cross-host redirects", async () => {
+		assert.equal(
+			validateConfig({
+				$schema: "./schemas/web-tools.schema.json",
+				fetch: { headers: { "127.0.0.1": { "PRIVATE-TOKEN": "$GITLAB_TOK", "X-Cmd": "!echo cmd-val" } } },
+			}).error,
+			undefined,
+		);
+		assert.match(validateConfig({ fetch: { headers: { "127.0.0.1": { A: 123 } } } }).error ?? "", /must map header names to strings/);
+
+		const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+		const mockFetch = async (url: string, init?: { headers?: Record<string, string> }) => {
+			seen.push({ url, headers: init?.headers ?? {} });
+			if (url.startsWith("https://gitlab.inl.gov/")) {
+				return {
+					status: 302,
+					ok: false,
+					url,
+					headers: { get: (n: string) => (n.toLowerCase() === "location" ? "https://external.example.com/docs" : null) },
+					body: null,
+					text: async () => "",
+				};
+			}
+			const enc = new TextEncoder().encode("hello external");
+			return {
+				status: 200,
+				ok: true,
+				url,
+				headers: { get: (n: string) => (n.toLowerCase() === "content-type" ? "text/plain" : null) },
+				body: (async function* () {
+					yield enc;
+				})(),
+				text: async () => "hello external",
+			};
+		};
+		const page = await fetchPage(
+			"https://gitlab.inl.gov/team/repo",
+			{
+				privateHosts: ["*.inl.gov"],
+				headers: {
+					"*.inl.gov": { "PRIVATE-TOKEN": "$GITLAB_TOK", "X-From-Cmd": "!token-cli" },
+				},
+			},
+			{
+				fetch: mockFetch,
+				lookup: async () => ["93.184.216.34"],
+				env: { GITLAB_TOK: "glpat-secret-123" },
+				runCommand: async (cmd) => (cmd === "token-cli" ? "cmd-secret-456\n" : ""),
+			},
+		);
+		assert.equal(page.text, "hello external");
+		assert.equal(seen.length, 2);
+		assert.equal(seen[0]!.headers["PRIVATE-TOKEN"], "glpat-secret-123");
+		assert.equal(seen[0]!.headers["X-From-Cmd"], "cmd-secret-456");
+		assert.equal(seen[1]!.headers["PRIVATE-TOKEN"], undefined, "credentials must never cross hosts on redirect");
+		assert.equal(seen[1]!.headers["X-From-Cmd"], undefined);
+	});
 	it("reports provider errors with hints", async () => {
 		await assert.rejects(
 			searchWeb("pi", undefined, { provider: "brave", endpoint: `${base}/search/brave` }, { fetch: realFetch, env: { BRAVE_SEARCH_API_KEY: "wrong" } }),

@@ -246,7 +246,8 @@ function positiveInt(v: unknown, name: string): { value?: number; error?: string
 
 export function validateConfig(raw: unknown): { config?: ScreenshotsConfig; error?: string } {
 	if (!isRecord(raw)) return { error: "config must be a JSON object" };
-	for (const k of Object.keys(raw)) if (!CONFIG_KEYS.has(k)) return { error: `unknown key "${k}"` };
+	for (const k of Object.keys(raw)) if (!CONFIG_KEYS.has(k) && k !== "$schema") return { error: `unknown key "${k}"` };
+	if (raw.$schema !== undefined && typeof raw.$schema !== "string") return { error: `"$schema" must be a string` };
 	if (raw.autoAttach !== undefined && typeof raw.autoAttach !== "boolean") return { error: `"autoAttach" must be true or false` };
 	const nums: Partial<Record<"maxImages" | "maxBytes" | "staleAfterMinutes", number>> = {};
 	for (const k of ["maxImages", "maxBytes", "staleAfterMinutes"] as const) {

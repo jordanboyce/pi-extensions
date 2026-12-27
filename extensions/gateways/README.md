@@ -91,18 +91,32 @@ reached at startup is not waited for again for an hour.
 | `defaultModel` | Recommended default chat model id for this gateway (`getDefaultModelId()`, pi 1.11+). Without a saved preference, pi picks this model instead of whichever id sorts first. |
 | `headers` | Extra request headers; values resolve like `apiKey`. |
 | `include` / `exclude` | Model id globs (`*`, `?`, case-insensitive). `exclude` wins. Default `exclude`: embedding, rerank, speech and moderation models; `"exclude": []` lists everything. |
-| `defaults` | Settings for models the gateway says nothing about: `api`, `baseUrl` (`${VAR}` interpolated), `headers`, `contextWindow`, `maxTokens`, `input` (`["text"]` or `["text","image"]`), `inputLimits`, `reasoning`, `thinkingLevelMap`, `promptCache` (`{ short, long }` seconds for cache warming), `samplingParams`, `samplingParamsByThinkingLevel`, `cost` (USD per million tokens), `compat`, `rank`, `label`. |
-| `models` | The same settings per model id or id glob. Globs apply in file order, the exact id last, deep-merging nested objects (`cost`, `compat`, `headers`, `thinkingLevelMap`, `promptCache`, `samplingParams`, `samplingParamsByThinkingLevel`, `inputLimits`). A configured value beats what the gateway reports. Ids without wildcards are also what gets listed while the gateway has never been reached, or with `"discover": false`. |
+| `defaults` | Settings for models the gateway says nothing about: `preset`, `api`, `baseUrl` (`${VAR}` interpolated), `headers`, `contextWindow`, `maxTokens`, `input` (`["text"]` or `["text","image"]`), `inputLimits`, `reasoning`, `thinkingLevelMap`, `promptCache` (`{ short, long }` seconds for cache warming), `samplingParams`, `samplingParamsByThinkingLevel`, `cost` (USD per million tokens), `compat`, `rank`, `label`. |
+| `models` | The same settings per model id or id glob, plus optional `"type": "classifier"` or `"type": "image"` (with explicit `api` and exact id) to declare decision/image models alongside chat models. Globs apply in file order, the exact id last, deep-merging nested objects (`cost`, `compat`, `headers`, `thinkingLevelMap`, `promptCache`, `samplingParams`, `samplingParamsByThinkingLevel`, `inputLimits`). A configured value beats what the gateway reports. Ids without wildcards are also what gets listed while the gateway has never been reached, or with `"discover": false`. |
 | `discover` | `false` lists only the ids named in `models` and asks the gateway nothing. |
 | `enabled` | `false` keeps the entry without registering it. |
 | `timeoutMs` (top level) | Deadline for one discovery round. Default 8000. |
-| `warnKeyExpiryDays` (top level) | Warn when a LiteLLM key expires within this many days. Default 3; 0 turns it off. |
+| `warnKeyExpiryDays` (top level) | Warn when a LiteLLM key expires within this many days (useful for monthly rotating keys). Default 3; 0 turns it off. |
+| `warnBudgetPercent` (top level) | Warn when a LiteLLM key's spend reaches this percentage of `max_budget`. Default 80; 0 turns it off. |
+| `$schema` (top level) | Optional JSON Schema path/URL (see `schemas/gateways.schema.json`) for editor autocomplete and validation. |
 
 Defaults when nothing is known about a model: a 128 000-token context window and 16 384 output
 tokens. A server that reports one window (vLLM) shares it between prompt and answer, so the output
 limit defaults to a quarter of it.
 
-### Compatibility, thinking, and ranking
+### Presets, compatibility, thinking, and ranking
+
+Instead of repeating `compat` / sampling boilerplate per glob, any `defaults` or `models` entry
+can pick a named **`preset`** (explicit fields in the same entry or a more specific entry override
+the preset):
+
+| Preset | Sets |
+|---|---|
+| `litellm-claude` | `promptCache: { short: 300 }`, `compat: { cacheControlFormat: "anthropic", requiresToolsWithToolHistory: true }` |
+| `litellm-claude-5` | `reasoning: true`, `thinkingLevelMap: { minimal: null, xhigh: "xhigh", max: "max" }`, `promptCache: { short: 300 }`, `compat: { cacheControlFormat: "anthropic" }` |
+| `vllm-qwen3` | `reasoning: true`, `thinkingLevelMap: { minimal: null, xhigh: "xhigh" }`, per-level `samplingParamsByThinkingLevel`, `compat: { thinkingFormat: "qwen-chat-template", thinkingTokenBudgetField: "thinking_token_budget" }` |
+| `vllm-deepseek` | `reasoning: true`, `compat: { thinkingFormat: "deepseek", requiresReasoningContentOnAssistantMessages: true }` |
+| `vllm-openai` | `compat: { supportsStore: false, maxTokensField: "max_tokens" }` |
 
 Pi assumes an unknown base URL behaves like api.openai.com. Two defaults differ here for
 `openai-completions` gateways, and both can be overridden under `compat`:
@@ -131,8 +145,8 @@ Useful per-model settings for LiteLLM and self-hosted servers (all documented in
   `jpegQuality`) caps images before pi stores them in history, avoiding 413/size errors on
   self-hosted VLMs or gateway payload limits.
 
-Confirm each `compat` flag against your server; a gateway that claims compatibility does not always
-have it.
+Confirm each `compat` flag against your server with `/gateways test`; a gateway that claims
+compatibility does not always have it.
 
 ## `/gateways`
 
@@ -141,8 +155,9 @@ work-litellm (Work LiteLLM)  https://litellm.corp.example.com/v1  [openai-comple
   key: `cat ~/.config/litellm/api-key`, run for every request
   route: direct
   models: 23 (LiteLLM model info, read 5 minutes ago, 4 filtered out)
+  default: claude-sonnet-5-6
   key expires in 2 days (2026-12-02 17:10 UTC)
-  budget: $12.50 of $100.00 spent
+  budget: $82.50 of $100.00 spent (83%)
 hpc (HPC models)  https://hpc-llm.corp.example.com/v1  [openai-completions]
   key: $HPC_LLM_API_KEY
   route: through proxy http://proxy.corp.example.com:8080
@@ -151,9 +166,17 @@ hpc (HPC models)  https://hpc-llm.corp.example.com/v1  [openai-completions]
 Network: HTTPS_PROXY=http://proxy.corp.example.com:8080, NO_PROXY=localhost,.corp.example.com, NODE_EXTRA_CA_CERTS=/etc/ssl/corp-ca.pem
 ```
 
-`/gateways refresh` asks every gateway again, with the key exactly as pi resolves it for requests
-(stored, variable or command), and publishes the new model lists at once. Keys are never printed;
-proxy credentials are masked.
+- `/gateways refresh` asks every gateway again, with the key exactly as pi resolves it for requests
+  (stored, variable or command), and publishes the new model lists at once. Keys are never printed;
+  proxy credentials are masked.
+- `/gateways test [<gateway>[/<model>]]` sends a tiny probe request (16 max tokens + a no-op tool)
+  to verify auth, `max_completion_tokens` vs `max_tokens`, tool-calling support, usage reporting,
+  and latency, printing actionable `compat` hints when a self-hosted server rejects a field.
+- When LiteLLM keys rotate on a schedule (e.g. monthly), use `!command` (such as `!cat ~/.config/litellm/api-key`)
+  and `warnKeyExpiryDays: 5` so pi warns before expiry and picks up the new key without restarting;
+  for non-expiring HPC/vLLM keys, `"kind": "openai"` with `$VAR` or `/login <id>` skips LiteLLM
+  management probes cleanly. When `env-switch` switches profiles (`/env use` or `/env reload`),
+  affected gateways automatically refresh in the background.
 
 ## Behind a corporate network
 

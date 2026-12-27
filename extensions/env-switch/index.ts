@@ -122,10 +122,12 @@ export default async function envSwitch(pi: ExtensionAPI) {
 		};
 	}
 
-	function clear(ctx: ExtensionContext): void {
+	function clear(ctx: ExtensionContext, notifyPeers = false): void {
+		const prev = current ? [...Object.keys(current.resolved.values), ...(current.resolved.profile.unset ?? [])] : [];
 		applier.restore();
 		current = undefined;
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
+		if (notifyPeers && prev.length) pi.events?.emit("env-switch:activated", { profile: null, names: prev });
 	}
 
 	async function loadConfig(): Promise<{ config?: EnvSwitchConfig; error?: string }> {
@@ -158,6 +160,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 		config = loaded.config;
 		const reuse = early;
 		early = undefined;
+		const prevNames = current ? [...Object.keys(current.resolved.values), ...(current.resolved.profile.unset ?? [])] : [];
 
 		applier.restore();
 		const baseEnv = { ...process.env };
@@ -187,7 +190,10 @@ export default async function envSwitch(pi: ExtensionAPI) {
 		} else if (pinned || (typeof flag === "string" && flag)) {
 			ctx.ui.notify(`env-switch: a profile was requested but ${configPath()} does not exist`, "warning");
 		}
-		if (!selection) return true;
+		if (!selection) {
+			if (prevNames.length) pi.events?.emit("env-switch:activated", { profile: null, names: prevNames });
+			return true;
+		}
 		if (!config) {
 			ctx.ui.notify(`env-switch: no config at ${configPath()}`, "warning");
 			return false;
@@ -211,6 +217,10 @@ export default async function envSwitch(pi: ExtensionAPI) {
 		// Secrets are tracked even with `"redact": false`: redaction and the leak guard are separate
 		// switches, and the guard is the one that keeps a value out of a file.
 		current = { selection, resolved, secrets: secretsOf(resolved) };
+		const touched = [...new Set([...prevNames, ...Object.keys(resolved.values), ...(resolved.profile.unset ?? [])])];
+		if (!reuse || manual) {
+			pi.events?.emit("env-switch:activated", { profile: resolved.name, names: touched });
+		}
 
 		if (ctx.hasUI) {
 			ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg(resolved.profile.warn ? "warning" : "dim", `env:${resolved.name}`));
@@ -309,7 +319,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 		applier.apply(merged.values, merged.profile.unset);
 		current = { selection, resolved: merged, secrets: secretsOf(merged) };
 		// Other extensions that would tell the user to replace this key (gateways) can stay quiet.
-		pi.events.emit("env-switch:changed", { profile: merged.name, names: changed });
+		pi.events?.emit("env-switch:changed", { profile: merged.name, names: changed });
 		ctx.ui.notify(`env-switch: ${merged.name}: ${changed.join(", ")} changed since the profile was activated; the new value${changed.length === 1 ? " is" : "s are"} in place after an HTTP ${event.status}. Send the prompt again.`, "info");
 	});
 
@@ -451,7 +461,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 					return;
 				}
 				case "off":
-					clear(ctx);
+					clear(ctx, true);
 					ctx.ui.notify("Environment restored; no profile active.", "info");
 					return;
 				case "reload":

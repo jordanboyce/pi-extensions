@@ -3,14 +3,19 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import {
+	budgetNotice,
 	cacheEntry,
+	type ChatModelDefinition,
 	defaultCompat,
 	describeFailure,
 	discover,
 	errorText,
 	type FetchLike,
+	type FetchPostLike,
+	formatProbeReport,
 	fromCache,
 	type GatewayConfig,
+	gatewayEnvVars,
 	GatewayHttpError,
 	interpolateUrl,
 	isListed,
@@ -21,6 +26,7 @@ import {
 	parseKeyInfo,
 	parseModelGroupInfo,
 	parseModelsList,
+	probeGatewayModel,
 	proxyFor,
 	redactUrl,
 	resolveKeySpec,
@@ -189,7 +195,7 @@ describe("models pi is told about", () => {
 	});
 
 	it("leaves room for the prompt when a server reports one shared window", () => {
-		const defs = toModelDefinitions({ baseUrl: "x", kind: "openai" }, { source: "models", models: [{ id: "qwen", contextWindow: 32768 }, { id: "tiny", contextWindow: 2048 }] });
+		const defs = toModelDefinitions({ baseUrl: "x", kind: "openai" }, { source: "models", models: [{ id: "qwen", contextWindow: 32768 }, { id: "tiny", contextWindow: 2048 }] }) as ChatModelDefinition[];
 		assert.equal(defs[0]!.maxTokens, 8192);
 		assert.equal(defs[1]!.maxTokens, 1024);
 		assert.deepEqual(defs[0]!.compat, { supportsStore: false, maxTokensField: "max_tokens" });
@@ -205,7 +211,7 @@ describe("models pi is told about", () => {
 				"*": { reasoning: false },
 			},
 		};
-		const [def] = toModelDefinitions(gw, { source: "litellm", models: [{ id: "claude-sonnet", contextWindow: 200000, reasoning: true, costInput: 3 }] });
+		const [def] = toModelDefinitions(gw, { source: "litellm", models: [{ id: "claude-sonnet", contextWindow: 200000, reasoning: true, costInput: 3 }] }) as ChatModelDefinition[];
 		assert.equal(def!.name, "Sonnet");
 		assert.equal(def!.contextWindow, 50000, "a configured value beats what the gateway reports");
 		assert.equal(def!.maxTokens, 9000, "the exact id has the last word");
@@ -225,7 +231,7 @@ describe("models pi is told about", () => {
 
 	it("falls back to the ids named in the config when the gateway was never reached", () => {
 		const gw: GatewayConfig = { baseUrl: "x", models: { "qwen3-coder": { contextWindow: 65536 }, "claude-*": { reasoning: true } } };
-		const defs = toModelDefinitions(gw, undefined);
+		const defs = toModelDefinitions(gw, undefined) as ChatModelDefinition[];
 		assert.deepEqual(
 			defs.map((d) => [d.id, d.contextWindow]),
 			[["qwen3-coder", 65536]],
@@ -347,7 +353,7 @@ describe("models pi is told about", () => {
 				},
 			},
 		};
-		const defs = toModelDefinitions(gw, { source: "litellm", models: groups! }, { HOST: "litellm.inl.example" });
+		const defs = toModelDefinitions(gw, { source: "litellm", models: groups! }, { HOST: "litellm.inl.example" }) as ChatModelDefinition[];
 		assert.deepEqual(
 			defs.map((d) => d.id),
 			["claude-sonnet", "qwen3-coder"],
@@ -561,5 +567,122 @@ describe("discovery against a local server", () => {
 			assert.match(describeFailure(e, dead, {}), /could not connect/);
 			return true;
 		});
+	});
+});
+
+describe("presets, mixed models, budget alerts, and live probe", () => {
+	it("expands named presets underneath explicit overrides and validates mixed classifier/image entries", () => {
+		const valid = validateConfig({
+			$schema: "./schemas/gateways.schema.json",
+			warnBudgetPercent: 85,
+			gateways: {
+				hpc: {
+					baseUrl: "https://${HPC_HOST}/v1",
+					apiKey: "$HPC_KEY",
+					headers: { "X-Env": "$EXTRA_HDR" },
+					kind: "openai",
+					models: {
+						"qwen3-coder": { preset: "vllm-qwen3", samplingParams: { temperature: 0.5 } },
+						"judge-v1": { type: "classifier", api: "llama-cpp-classify", contextWindow: 32768 },
+						"flux-v1": { type: "image", api: "openrouter-images", output: ["image"] },
+					},
+				},
+			},
+		});
+		assert.equal(valid.error, undefined);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { m: { preset: "unknown" } } } } }).error ?? "", /preset must be one of/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { "clf-*": { type: "classifier", api: "llama-cpp-classify" } } } } }).error ?? "", /exact model id, not a glob/);
+		assert.match(validateConfig({ gateways: { a: { baseUrl: "x", models: { clf: { type: "classifier" } } } } }).error ?? "", /api is required/);
+		assert.match(validateConfig({ gateways: {}, warnBudgetPercent: 101 }).error ?? "", /between 0 and 100/);
+
+		const gw = valid.config!.gateways.hpc!;
+		assert.deepEqual(gatewayEnvVars(gw).sort(), ["EXTRA_HDR", "HPC_HOST", "HPC_KEY"]);
+
+		const defs = toModelDefinitions(gw, { source: "models", models: [{ id: "qwen3-coder", contextWindow: 131072 }] });
+		const qwen = defs.find((d) => d.id === "qwen3-coder")!;
+		assert.equal(qwen.type, undefined);
+		if (!qwen.type) {
+			assert.equal(qwen.reasoning, true);
+			assert.deepEqual(qwen.samplingParams, { temperature: 0.5, top_p: 0.8 }, "explicit field overrides preset per key");
+			assert.deepEqual(qwen.compat, {
+				supportsStore: false,
+				maxTokensField: "max_tokens",
+				thinkingFormat: "qwen-chat-template",
+				thinkingTokenBudgetField: "thinking_token_budget",
+			});
+		}
+		const clf = defs.find((d) => d.id === "judge-v1")!;
+		assert.equal(clf.type, "classifier");
+		assert.equal(clf.api, "llama-cpp-classify");
+		const img = defs.find((d) => d.id === "flux-v1")!;
+		assert.equal(img.type, "image");
+		assert.deepEqual(img.type === "image" ? img.output : [], ["image"]);
+	});
+
+	it("warns on LiteLLM budget thresholds and preserves spend/budget in cache", () => {
+		assert.equal(budgetNotice("INL", { spend: 50, maxBudget: 100 }, 80), undefined);
+		assert.match(budgetNotice("INL", { spend: 82.5, maxBudget: 100 }, 80) ?? "", /83% \(\$82\.50 of \$100\.00\)/);
+		assert.match(budgetNotice("INL", { spend: 105, maxBudget: 100 }, 80) ?? "", /exhausted/);
+		assert.equal(budgetNotice("INL", { spend: 105, maxBudget: 100 }, 0), undefined);
+
+		const now = new Date("2026-12-27T12:00:00Z");
+		const entry = cacheEntry("https://llm.inl.example/v1", { source: "litellm", models: [], keyInfo: { spend: 42.25, maxBudget: 100 } }, now);
+		const parsed = parseCache(JSON.parse(JSON.stringify({ catalogs: { inl: entry }, failed: {} })));
+		const restored = fromCache(parsed.catalogs.inl, "https://llm.inl.example/v1");
+		assert.equal(restored?.keyInfo?.spend, 42.25);
+		assert.equal(restored?.keyInfo?.maxBudget, 100);
+	});
+
+	it("probes OpenAI-compatible and Anthropic endpoints and emits actionable compat hints", async () => {
+		const calls: Array<{ url: string; body: Record<string, unknown>; headers: Record<string, string> }> = [];
+		const mockPost: FetchPostLike = async (url, init) => {
+			const body = JSON.parse(init.body) as Record<string, unknown>;
+			calls.push({ url, body, headers: init.headers });
+			if (url.endsWith("/chat/completions") && "max_completion_tokens" in body) {
+				return { ok: false, status: 400, text: async () => '{"error":{"message":"max_completion_tokens is not supported"}}' };
+			}
+			if (url.endsWith("/chat/completions") && "tools" in body && body.model === "no-tools") {
+				return { ok: false, status: 400, text: async () => '{"error":{"message":"auto tool choice requires --enable-auto-tool-choice"}}' };
+			}
+			if (url.endsWith("/messages") && !init.headers.Authorization) {
+				return { ok: false, status: 401, text: async () => '{"error":"Bearer token required"}' };
+			}
+			return {
+				ok: true,
+				status: 200,
+				text: async () => JSON.stringify(body.model === "no-usage" ? { choices: [] } : { choices: [], usage: { prompt_tokens: 4, completion_tokens: 1 } }),
+			};
+		};
+
+		const fallback = await probeGatewayModel("https://hpc.inl.example/v1", "openai-completions", "qwen3-coder", {
+			fetch: mockPost,
+			key: "k",
+			signal: AbortSignal.timeout(5000),
+			env: {},
+		});
+		assert.equal(fallback.ok, true);
+		assert.equal(fallback.maxTokensField, "max_tokens");
+		assert.equal(fallback.toolsAccepted, true);
+		assert.equal(fallback.usageReported, true);
+		assert.match(formatProbeReport("hpc", fallback), /maxTokensField.*max_tokens/);
+
+		const noTools = await probeGatewayModel("https://hpc.inl.example/v1", "openai-completions", "no-tools", {
+			fetch: mockPost,
+			key: "k",
+			signal: AbortSignal.timeout(5000),
+			env: {},
+		});
+		assert.equal(noTools.ok, true);
+		assert.equal(noTools.toolsAccepted, false);
+		assert.match(noTools.recommendations.join(" "), /--enable-auto-tool-choice/);
+
+		const anthropic401 = await probeGatewayModel("https://litellm.inl.example/anthropic", "anthropic-messages", "claude-sonnet", {
+			fetch: mockPost,
+			key: "k",
+			signal: AbortSignal.timeout(5000),
+			env: {},
+		});
+		assert.equal(anthropic401.ok, false);
+		assert.match(anthropic401.recommendations.join(" "), /authHeader.*true/);
 	});
 });

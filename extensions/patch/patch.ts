@@ -27,7 +27,7 @@ export const DEFAULTS: Readonly<PatchConfig> = {
 	extensions: [".patch", ".diff"],
 };
 
-const CONFIG_KEYS = new Set(["searchDirs", "maxDepth", "maxFiles", "maxBytes", "extensions"]);
+const CONFIG_KEYS = new Set(["$schema", "searchDirs", "maxDepth", "maxFiles", "maxBytes", "extensions"]);
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "target", "vendor", "__pycache__", "venv", ".venv"]);
 
 export function pathFor(platform: string) {
@@ -50,6 +50,7 @@ export function validateConfig(raw: unknown): { config?: PatchConfig; error?: st
 	for (const k of Object.keys(raw)) {
 		if (!CONFIG_KEYS.has(k)) return { error: `unknown key "${k}"` };
 	}
+	if (raw.$schema !== undefined && typeof raw.$schema !== "string") return { error: '"$schema" must be a string' };
 	let searchDirs: string[] | undefined;
 	if (raw.searchDirs !== undefined) {
 		if (!Array.isArray(raw.searchDirs) || !raw.searchDirs.length || raw.searchDirs.some((d) => typeof d !== "string" || !d.trim())) {

@@ -400,11 +400,28 @@ export function secretsOf(resolved: ResolvedProfile): Record<string, string> {
 	return out;
 }
 
+/** Encodings of a secret that could accidentally appear in tool output or outbound tool inputs. */
+export function secretForms(value: string): string[] {
+	const forms = new Set<string>([value]);
+	const urlEncoded = encodeURIComponent(value);
+	if (urlEncoded !== value) forms.add(urlEncoded);
+	const b64 = Buffer.from(value, "utf8").toString("base64");
+	forms.add(b64);
+	const b64Url = b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+	if (b64Url.length >= MIN_SECRET_LENGTH) forms.add(b64Url);
+	return [...forms].sort((a, b) => b.length - a.length);
+}
+
 export function redactText(text: string, secrets: Record<string, string>): string {
 	let out = text;
-	const entries = Object.entries(secrets).sort((a, b) => b[1].length - a[1].length);
-	for (const [name, value] of entries) {
-		if (out.includes(value)) out = out.split(value).join(`[redacted:${name}]`);
+	const patterns: Array<{ name: string; form: string }> = [];
+	for (const [name, value] of Object.entries(secrets)) {
+		if (value.length < MIN_SECRET_LENGTH) continue;
+		for (const form of secretForms(value)) patterns.push({ name, form });
+	}
+	patterns.sort((a, b) => b.form.length - a.form.length);
+	for (const { name, form } of patterns) {
+		if (out.includes(form)) out = out.split(form).join(`[redacted:${name}]`);
 	}
 	return out;
 }
@@ -519,13 +536,16 @@ export function toolTexts(toolName: string, input: unknown, hints?: ToolHints): 
  * longer one would match ordinary prose.
  */
 export function findSecretLeak(toolName: string, input: unknown, secrets: Record<string, string>, hints?: ToolHints): Leak | undefined {
-	const entries = Object.entries(secrets)
-		.filter(([, value]) => value.length >= MIN_SECRET_LENGTH)
-		.sort((a, b) => b[1].length - a[1].length);
-	if (!entries.length) return undefined;
+	const patterns: Array<{ name: string; form: string }> = [];
+	for (const [name, value] of Object.entries(secrets)) {
+		if (value.length < MIN_SECRET_LENGTH) continue;
+		for (const form of secretForms(value)) patterns.push({ name, form });
+	}
+	patterns.sort((a, b) => b.form.length - a.form.length);
+	if (!patterns.length) return undefined;
 	for (const { field, text } of toolTexts(toolName, input, hints)) {
-		for (const [name, value] of entries) {
-			if (text.includes(value)) return { name, field };
+		for (const { name, form } of patterns) {
+			if (text.includes(form)) return { name, field };
 		}
 	}
 	return undefined;
@@ -570,6 +590,7 @@ function isGlobField(v: unknown): boolean {
 export function validateConfig(raw: unknown): { config?: EnvSwitchConfig; error?: string } {
 	if (!isPlainObject(raw)) return { error: "config must be a JSON object" };
 	const c = raw;
+	if (c.$schema !== undefined && typeof c.$schema !== "string") return { error: '"$schema" must be a string' };
 	if (!isPlainObject(c.profiles)) return { error: '"profiles" object is required' };
 	for (const [name, p] of Object.entries(c.profiles)) {
 		if (!isPlainObject(p)) return { error: `profiles.${name} must be an object` };

@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/jordanboyce/pi-extensions/main/schemas/gateways.schema.json",
+  "title": "pi-gateways configuration",
+  "description": "Configuration for ~/.pi/agent/gateways.json (LiteLLM proxies and self-hosted OpenAI-compatible model gateways).",
+  "type": "object",
+  "required": ["gateways"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 8000,
+      "description": "Deadline in milliseconds for one discovery round."
+    },
+    "warnKeyExpiryDays": {
+      "type": "number",
+      "minimum": 0,
+      "default": 3,
+      "description": "Warn when a LiteLLM key expires within this many days. 0 disables expiry warnings."
+    },
+    "warnBudgetPercent": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 80,
+      "description": "Warn when LiteLLM key spend reaches this percentage of max_budget. 0 disables budget warnings."
+    },
+    "gateways": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$" },
+      "additionalProperties": { "$ref": "#/$defs/gateway" }
+    }
+  },
+  "$defs": {
+    "thinkingLevel": {
+      "type": "string",
+      "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    },
+    "modelSettings": {
+      "type": "object",
+      "properties": {
+        "preset": {
+          "type": "string",
+          "enum": ["litellm-claude", "litellm-claude-5", "vllm-qwen3", "vllm-deepseek", "vllm-openai"],
+          "description": "Named compatibility/sampling preset applied underneath explicit fields in this entry."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["chat", "classifier", "image"],
+          "default": "chat",
+          "description": "Model operation type. Non-chat entries require an exact model ID and an explicit api."
+        },
+        "name": { "type": "string" },
+        "api": {
+          "type": "string",
+          "description": "Wire protocol override (chat: openai-completions, openai-responses, anthropic-messages, google-generative-ai; classifier/image: any supported pi classifier/image API)."
+        },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "contextWindow": { "type": "integer", "minimum": 1 },
+        "maxTokens": { "type": "integer", "minimum": 1 },
+        "input": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "enum": ["text", "image"] }
+        },
+        "output": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "enum": ["text", "image"] },
+          "description": "Output modalities for image models (must contain \"image\")."
+        },
+        "inputLimits": {
+          "type": "object",
+          "properties": {
+            "maxRequestBytes": { "type": "integer", "minimum": 1 },
+            "images": {
+              "type": "object",
+              "properties": {
+                "maxPerMessage": { "type": "integer", "minimum": 1 },
+                "maxPerRequest": { "type": "integer", "minimum": 1 },
+                "resize": {
+                  "type": "object",
+                  "properties": {
+                    "maxWidth": { "type": "integer", "minimum": 1 },
+                    "maxHeight": { "type": "integer", "minimum": 1 },
+                    "maxBytes": { "type": "integer", "minimum": 1 },
+                    "jpegQuality": { "type": "integer", "minimum": 1, "maximum": 100 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "reasoning": { "type": "boolean" },
+        "thinkingLevelMap": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/thinkingLevel" },
+          "additionalProperties": { "type": ["string", "null"] }
+        },
+        "promptCache": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "short": { "type": "integer", "minimum": 1 },
+            "long": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "samplingParams": { "type": "object" },
+        "samplingParamsByThinkingLevel": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/thinkingLevel" },
+          "additionalProperties": { "type": "object" }
+        },
+        "cost": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "input": { "type": "number", "minimum": 0 },
+            "output": { "type": "number", "minimum": 0 },
+            "cacheRead": { "type": "number", "minimum": 0 },
+            "cacheWrite": { "type": "number", "minimum": 0 }
+          }
+        },
+        "compat": { "type": "object" },
+        "rank": { "type": "number", "description": "Ordering across providers in /model and fuzzy --model lookups (default 0; lower sorts first)." },
+        "label": { "type": "string", "description": "Short badge shown next to the model in /model and /scoped-models." }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "required": ["baseUrl"],
+      "properties": {
+        "name": { "type": "string" },
+        "baseUrl": { "type": "string", "minLength": 1 },
+        "apiKey": { "type": "string", "description": "Literal, $VAR/${VAR}, or !command (recommended for monthly rotating LiteLLM keys). Omit to use /login <id>." },
+        "api": {
+          "type": "string",
+          "enum": ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"],
+          "default": "openai-completions"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["auto", "litellm", "openai"],
+          "default": "auto"
+        },
+        "authHeader": { "type": "boolean" },
+        "defaultModel": { "type": "string", "minLength": 1 },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "include": { "type": "array", "items": { "type": "string" } },
+        "exclude": { "type": "array", "items": { "type": "string" } },
+        "defaults": { "$ref": "#/$defs/modelSettings" },
+        "models": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/modelSettings" }
+        },
+        "discover": { "type": "boolean", "default": true },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}

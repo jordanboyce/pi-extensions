@@ -79,7 +79,12 @@ export default function gitContext(pi: ExtensionAPI) {
 		}
 	}
 
+	let lastCtx: ExtensionContext | undefined;
+	let patchDirty = false;
+
 	pi.on("session_start", async (_event, ctx) => {
+		lastCtx = ctx;
+		patchDirty = false;
 		const loaded = await loadConfig();
 		config = loaded.config;
 		if (loaded.error) ctx.ui.notify(`git-context: ${loaded.error} (using defaults)`, "warning");
@@ -93,23 +98,38 @@ export default function gitContext(pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", async (event, ctx) => {
+		lastCtx = ctx;
 		if (!enabled) {
 			delete event.systemPromptOptions.sections[SECTION];
 			return;
 		}
-		if (config.mode === "live") await refresh(ctx);
+		if (config.mode === "live" || patchDirty) {
+			patchDirty = false;
+			await refresh(ctx);
+		}
 		if (rendered) event.systemPromptOptions.sections[SECTION] = rendered;
 		else delete event.systemPromptOptions.sections[SECTION];
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		lastCtx = undefined;
+		patchDirty = false;
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
+	});
+
+	// Refresh immediately after `/patch` lands changes so both the footer and the next prompt's
+	// injected snapshot reflect the updated working tree (even in "startup" mode).
+	pi.events?.on("patch:applied", () => {
+		if (!enabled) return;
+		patchDirty = true;
+		if (lastCtx) void refresh(lastCtx);
 	});
 
 	// In live mode the footer would otherwise show the state from the last prompt, which is stale as
 	// soon as the agent edits files. Refresh after the run settles; the next prompt regenerates the
 	// injected section from the same snapshot.
 	pi.on("agent_settled", async (_event, ctx) => {
+		lastCtx = ctx;
 		if (!enabled || config.mode !== "live") return;
 		await refresh(ctx);
 	});

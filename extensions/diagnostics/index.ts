@@ -169,7 +169,10 @@ export default function diagnostics(pi: ExtensionAPI) {
 
 	// -- lifecycle ----------------------------------------------------------
 
+	let lastCtx: ExtensionContext | undefined;
+
 	pi.on("session_start", async (_event, ctx) => {
+		lastCtx = ctx;
 		const loaded = await loadConfig();
 		config = loaded.config;
 		coalescer = new Coalescer(config.debounceMs);
@@ -182,13 +185,46 @@ export default function diagnostics(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		lastCtx = undefined;
 		if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
+	});
+
+	// Run checks on files touched by `/patch` so breakage introduced by an applied diff surfaces at once.
+	pi.events?.on("patch:applied", (data) => {
+		const ctx = lastCtx;
+		if (!enabled || !ctx) return;
+		const payload = data as { repoRoot?: unknown; files?: unknown } | undefined;
+		const repoRoot = typeof payload?.repoRoot === "string" ? payload.repoRoot : ctx.cwd;
+		const files = Array.isArray(payload?.files) ? payload.files.filter((f): f is string => typeof f === "string") : [];
+		const targets = files
+			.map((f) => resolveTarget(f, repoRoot, homedir(), process.platform))
+			.filter((f) => existsSync(f) && checkersFor(f, config, process.platform).length > 0)
+			.slice(0, 5);
+		if (!targets.length) return;
+		void (async () => {
+			const blocks: string[] = [];
+			for (const file of targets) {
+				if (!lastCtx || !enabled) return;
+				try {
+					const outcome = await check(ctx, file);
+					if (!outcome) continue;
+					last = outcome;
+					showStatus(ctx);
+					const block = renderBlock(outcome.name, outcome.diagnostics, { cwd: ctx.cwd, maxLines: config.maxLines, platform: process.platform });
+					if (block) blocks.push(block);
+				} catch {
+					// non-fatal post-patch check
+				}
+			}
+			if (blocks.length && lastCtx) ctx.ui.notify(blocks.join("\n\n"), "warning");
+		})();
 	});
 
 	// Append findings to successful edit/write results. The result is never marked as an error:
 	// the edit did succeed, the model just gets told what it broke. Pi drops `structuredContent`
 	// when a handler returns `content` alone, so it is passed back through unchanged.
 	pi.on("tool_result", async (event, ctx) => {
+		lastCtx = ctx;
 		if (!enabled || event.isError) return;
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
 		const p = event.input.path;

@@ -13,6 +13,8 @@ export const APIS = ["openai-completions", "openai-responses", "anthropic-messag
 export type GatewayApi = (typeof APIS)[number];
 export const KINDS = ["auto", "litellm", "openai"] as const;
 export type GatewayKind = (typeof KINDS)[number];
+export const MODEL_TYPES = ["chat", "classifier", "image"] as const;
+export type ModelType = (typeof MODEL_TYPES)[number];
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
@@ -39,11 +41,54 @@ export interface ModelPromptCacheConfig {
 	long?: number;
 }
 
+/** Named compatibility/sampling presets for common LiteLLM and self-hosted deployments. */
+export const MODEL_PRESETS = {
+	/** Claude 3.x/4.x behind a LiteLLM OpenAI-compatible proxy (prompt caching + older proxy tool-history guard). */
+	"litellm-claude": {
+		promptCache: { short: 300 },
+		compat: { cacheControlFormat: "anthropic", requiresToolsWithToolHistory: true },
+	},
+	/** Claude 5.x behind a LiteLLM OpenAI-compatible proxy (adaptive thinking + prompt caching). */
+	"litellm-claude-5": {
+		reasoning: true,
+		thinkingLevelMap: { minimal: null, xhigh: "xhigh", max: "max" },
+		promptCache: { short: 300 },
+		compat: { cacheControlFormat: "anthropic" },
+	},
+	/** Qwen3 / Qwen3.8 thinking models on vLLM/SGLang (chat-template thinking toggle + per-level sampling). */
+	"vllm-qwen3": {
+		reasoning: true,
+		thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+		samplingParams: { temperature: 0.7, top_p: 0.8 },
+		samplingParamsByThinkingLevel: {
+			off: { temperature: 0.2, top_p: 0.8 },
+			high: { temperature: 1.0, top_p: 0.95, top_k: 20 },
+		},
+		compat: { thinkingFormat: "qwen-chat-template", thinkingTokenBudgetField: "thinking_token_budget" },
+	},
+	/** DeepSeek reasoning models on vLLM/SGLang (reasoning_content replay + deepseek thinking format). */
+	"vllm-deepseek": {
+		reasoning: true,
+		compat: { thinkingFormat: "deepseek", requiresReasoningContentOnAssistantMessages: true },
+	},
+	/** Plain OpenAI-compatible self-hosted server (vLLM/Ollama/SGLang) without thinking. */
+	"vllm-openai": {
+		compat: { supportsStore: false, maxTokensField: "max_tokens" },
+	},
+} as const satisfies Record<string, ModelSettings>;
+
+export type ModelPresetName = keyof typeof MODEL_PRESETS;
+export const PRESET_NAMES = Object.keys(MODEL_PRESETS) as readonly ModelPresetName[];
+
 export interface ModelSettings {
+	/** Optional named preset applied underneath explicit fields in this entry. */
+	preset?: ModelPresetName;
+	/** Model operation type: "chat" (default), "classifier" (decision model), or "image". */
+	type?: ModelType;
 	/** Display name. Default: the model id. */
 	name?: string;
-	/** Per-model wire protocol override (overrides the gateway's `api`). */
-	api?: GatewayApi;
+	/** Per-model wire protocol override (chat API, or classifier/image API when `type` is non-chat). */
+	api?: string;
 	/** Per-model base URL override (`${VAR}` is replaced from the environment). */
 	baseUrl?: string;
 	/** Extra request headers for this model. Values resolve like `apiKey`. */
@@ -51,6 +96,8 @@ export interface ModelSettings {
 	contextWindow?: number;
 	maxTokens?: number;
 	input?: ("text" | "image")[];
+	/** Output modalities for `type: "image"` models (must include `"image"`). Default `["image"]`. */
+	output?: ("text" | "image")[];
 	/** Provider input limits and cache-safe image resize settings. */
 	inputLimits?: ModelInputLimitsConfig;
 	/** Whether the model supports thinking. */
@@ -116,11 +163,14 @@ export interface GatewayConfig {
 }
 
 export interface GatewaysConfig {
+	$schema?: string;
 	gateways: Record<string, GatewayConfig>;
 	/** Deadline for one discovery round. Default 8000. */
 	timeoutMs?: number;
 	/** Warn when a LiteLLM key expires within this many days. Default 3; 0 turns the warning off. */
 	warnKeyExpiryDays?: number;
+	/** Warn when a LiteLLM key's spend reaches this percentage of its budget. Default 80; 0 turns it off. */
+	warnBudgetPercent?: number;
 }
 
 export const DEFAULTS = {
@@ -128,6 +178,7 @@ export const DEFAULTS = {
 	/** Startup waits this long for a gateway that has no cached catalog yet. */
 	startupTimeoutMs: 3000,
 	warnKeyExpiryDays: 3,
+	warnBudgetPercent: 80,
 	contextWindow: 128_000,
 	maxTokens: 16_384,
 	exclude: ["*embed*", "*rerank*", "*whisper*", "*tts*", "*moderation*", "*transcri*"],
@@ -197,6 +248,7 @@ function positiveInt(v: unknown): v is number {
 }
 
 const THINKING_LEVEL_SET = new Set<string>(THINKING_LEVELS);
+const PRESET_SET = new Set<string>(PRESET_NAMES);
 
 function inputLimitsError(v: unknown, where: string): string | undefined {
 	if (!isRecord(v)) return `${where} must be an object`;
@@ -219,10 +271,24 @@ function inputLimitsError(v: unknown, where: string): string | undefined {
 	return undefined;
 }
 
-function settingsError(v: unknown, where: string): string | undefined {
+function settingsError(v: unknown, where: string, isGlob = false): string | undefined {
 	if (!isRecord(v)) return `${where} must be an object`;
+	if (v.preset !== undefined && (typeof v.preset !== "string" || !PRESET_SET.has(v.preset))) {
+		return `${where}.preset must be one of ${PRESET_NAMES.join(", ")}`;
+	}
+	if (v.type !== undefined && !MODEL_TYPES.includes(v.type as ModelType)) {
+		return `${where}.type must be one of ${MODEL_TYPES.join(", ")}`;
+	}
+	const modelType = (v.type as ModelType | undefined) ?? "chat";
+	if (modelType !== "chat" && isGlob) {
+		return `${where}: non-chat models ("${modelType}") must use an exact model id, not a glob`;
+	}
 	if (v.name !== undefined && typeof v.name !== "string") return `${where}.name must be a string`;
-	if (v.api !== undefined && !APIS.includes(v.api as GatewayApi)) return `${where}.api must be one of ${APIS.join(", ")}`;
+	if (modelType === "chat") {
+		if (v.api !== undefined && !APIS.includes(v.api as GatewayApi)) return `${where}.api must be one of ${APIS.join(", ")}`;
+	} else {
+		if (typeof v.api !== "string" || !v.api.trim()) return `${where}.api is required for "${modelType}" models`;
+	}
 	if (v.baseUrl !== undefined && (typeof v.baseUrl !== "string" || !v.baseUrl.trim())) return `${where}.baseUrl must be a non-empty string`;
 	if (v.headers !== undefined && !(isRecord(v.headers) && Object.values(v.headers).every((h) => typeof h === "string"))) {
 		return `${where}.headers must map header names to strings`;
@@ -232,6 +298,11 @@ function settingsError(v: unknown, where: string): string | undefined {
 	}
 	if (v.input !== undefined && !(isStringList(v.input) && v.input.length > 0 && v.input.every((i) => i === "text" || i === "image"))) {
 		return `${where}.input must be a list of "text" and "image"`;
+	}
+	if (v.output !== undefined) {
+		if (!(isStringList(v.output) && v.output.length > 0 && v.output.every((i) => i === "text" || i === "image") && v.output.includes("image"))) {
+			return `${where}.output must be a list of "text" and "image" containing "image"`;
+		}
 	}
 	if (v.inputLimits !== undefined) {
 		const err = inputLimitsError(v.inputLimits, `${where}.inputLimits`);
@@ -278,6 +349,7 @@ function settingsError(v: unknown, where: string): string | undefined {
 /** Checks shape so a typo surfaces as one clear message instead of a provider pi cannot use. */
 export function validateConfig(raw: unknown): { config?: GatewaysConfig; error?: string } {
 	if (!isRecord(raw)) return { error: "config must be a JSON object" };
+	if (raw.$schema !== undefined && typeof raw.$schema !== "string") return { error: '"$schema" must be a string' };
 	if (!isRecord(raw.gateways)) return { error: '"gateways" object is required' };
 	for (const [id, g] of Object.entries(raw.gateways)) {
 		const at = `gateways.${id}`;
@@ -309,7 +381,7 @@ export function validateConfig(raw: unknown): { config?: GatewaysConfig; error?:
 		if (g.models !== undefined) {
 			if (!isRecord(g.models)) return { error: `${at}.models must be an object keyed by model id` };
 			for (const [mid, m] of Object.entries(g.models)) {
-				const err = settingsError(m, `${at}.models.${mid}`);
+				const err = settingsError(m, `${at}.models.${mid}`, /[*?]/.test(mid));
 				if (err) return { error: err };
 			}
 		}
@@ -317,6 +389,9 @@ export function validateConfig(raw: unknown): { config?: GatewaysConfig; error?:
 	if (raw.timeoutMs !== undefined && !positiveInt(raw.timeoutMs)) return { error: '"timeoutMs" must be a positive integer' };
 	if (raw.warnKeyExpiryDays !== undefined && !(typeof raw.warnKeyExpiryDays === "number" && raw.warnKeyExpiryDays >= 0)) {
 		return { error: '"warnKeyExpiryDays" must be a non-negative number' };
+	}
+	if (raw.warnBudgetPercent !== undefined && !(typeof raw.warnBudgetPercent === "number" && Number.isFinite(raw.warnBudgetPercent) && raw.warnBudgetPercent >= 0 && raw.warnBudgetPercent <= 100)) {
+		return { error: '"warnBudgetPercent" must be a number between 0 and 100' };
 	}
 	return { config: raw as unknown as GatewaysConfig };
 }
@@ -611,8 +686,9 @@ export async function discover(gw: Pick<GatewayConfig, "kind">, baseUrl: string,
 
 // -- pi model definitions ---------------------------------------------------------------
 
-/** The subset of pi's `ProviderChatModelConfig` this extension fills in. */
-export interface ModelDefinition {
+/** Chat model subset of pi's `ProviderChatModelConfig`. */
+export interface ChatModelDefinition {
+	type?: "chat";
 	id: string;
 	name: string;
 	api?: GatewayApi;
@@ -632,6 +708,41 @@ export interface ModelDefinition {
 	rank?: number;
 	label?: string;
 }
+
+/** Decision model subset of pi's `ProviderClassifierModelConfig` (pi 1.11+). */
+export interface ClassifierModelDefinition {
+	type: "classifier";
+	id: string;
+	name: string;
+	api: string;
+	baseUrl?: string;
+	headers?: Record<string, string>;
+	input: ("text" | "image")[];
+	inputLimits?: ModelInputLimitsConfig;
+	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+	contextWindow: number;
+	compat?: Record<string, unknown>;
+	rank?: number;
+	label?: string;
+}
+
+/** Image model subset of pi's `ProviderImageModelConfig` (pi 1.11+). */
+export interface ImageModelDefinition {
+	type: "image";
+	id: string;
+	name: string;
+	api: string;
+	baseUrl?: string;
+	headers?: Record<string, string>;
+	input: ("text" | "image")[];
+	output: ("text" | "image")[];
+	inputLimits?: ModelInputLimitsConfig;
+	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+	rank?: number;
+	label?: string;
+}
+
+export type ModelDefinition = ChatModelDefinition | ClassifierModelDefinition | ImageModelDefinition;
 
 /** LiteLLM modes that are chat models; anything else it names (embedding, rerank, ...) is not listed. */
 const CHAT_MODES = new Set(["chat", "responses"]);
@@ -676,7 +787,7 @@ function mergeSamplingByLevel(
 	return Object.keys(out).length ? out : undefined;
 }
 
-function mergeSettings(base: ModelSettings, next: ModelSettings): ModelSettings {
+function mergeSettingsRaw(base: ModelSettings, next: ModelSettings): ModelSettings {
 	const cost = base.cost || next.cost ? { ...base.cost, ...next.cost } : undefined;
 	const compat = base.compat || next.compat ? { ...base.compat, ...next.compat } : undefined;
 	const headers = base.headers || next.headers ? { ...base.headers, ...next.headers } : undefined;
@@ -699,12 +810,18 @@ function mergeSettings(base: ModelSettings, next: ModelSettings): ModelSettings 
 	};
 }
 
+function mergeSettings(base: ModelSettings, next: ModelSettings): ModelSettings {
+	const expanded = next.preset && next.preset in MODEL_PRESETS ? mergeSettingsRaw(MODEL_PRESETS[next.preset], next) : next;
+	return mergeSettingsRaw(base, expanded);
+}
+
 function settingsFor(id: string, gw: GatewayConfig): ModelSettings {
 	let merged: ModelSettings = gw.defaults ? mergeSettings({}, gw.defaults) : {};
 	const entries = Object.entries(gw.models ?? {});
 	// Globs first, in file order, then the exact id: the most specific entry has the last word.
 	for (const [pattern, s] of [...entries.filter(([p]) => p !== id && /[*?]/.test(p)), ...entries.filter(([p]) => p === id)]) {
 		if (pattern !== id && !globToRegExp(pattern).test(id)) continue;
+		if (s.type && s.type !== "chat") continue;
 		merged = mergeSettings(merged, s);
 	}
 	return merged;
@@ -714,6 +831,7 @@ function settingsFor(id: string, gw: GatewayConfig): ModelSettings {
  * The models pi should list for a gateway: what it reported, filtered and completed with the
  * config. Without a discovery (`discovered` undefined) the ids named in `models` are listed, so a
  * gateway that is unreachable, or one with `"discover": false`, still has a catalog.
+ * Explicit `type: "classifier"` and `type: "image"` entries in `models` are always included.
  */
 export function toModelDefinitions(
 	gw: GatewayConfig,
@@ -725,15 +843,15 @@ export function toModelDefinitions(
 	const kind = gw.kind ?? "auto";
 	const found: Discovered[] = discovered
 		? discovered.models
-		: Object.keys(gw.models ?? {})
-				.filter((id) => !/[*?]/.test(id))
-				.map((id) => ({ id }));
+		: Object.entries(gw.models ?? {})
+				.filter(([id, s]) => !/[*?]/.test(id) && (!s.type || s.type === "chat"))
+				.map(([id]) => ({ id }));
 	const out: ModelDefinition[] = [];
 	for (const d of found) {
 		if (!isListed(d.id, gw)) continue;
 		if (d.mode && !CHAT_MODES.has(d.mode)) continue;
 		const s = settingsFor(d.id, gw);
-		const effectiveApi = s.api ?? gwApi;
+		const effectiveApi = (s.api as GatewayApi | undefined) ?? gwApi;
 		const base = defaultCompat(effectiveApi, source, kind);
 		const contextWindow = s.contextWindow ?? d.contextWindow ?? DEFAULTS.contextWindow;
 		// A server that only reports one window (vLLM's max_model_len) shares it between prompt and
@@ -744,7 +862,7 @@ export function toModelDefinitions(
 		out.push({
 			id: d.id,
 			name: s.name ?? d.id,
-			...(s.api ? { api: s.api } : {}),
+			...(s.api ? { api: s.api as GatewayApi } : {}),
 			...(baseUrl ? { baseUrl } : {}),
 			...(s.headers && Object.keys(s.headers).length ? { headers: s.headers } : {}),
 			reasoning: s.reasoning ?? d.reasoning ?? false,
@@ -769,7 +887,64 @@ export function toModelDefinitions(
 			...(s.label !== undefined && s.label !== "" ? { label: s.label } : {}),
 		});
 	}
+	for (const [id, raw] of Object.entries(gw.models ?? {})) {
+		if (/[*?]/.test(id) || !raw.type || raw.type === "chat" || !raw.api) continue;
+		const s = mergeSettings({}, raw);
+		const baseUrl = s.baseUrl ? interpolateUrl(s.baseUrl, env) : undefined;
+		const common = {
+			id,
+			name: s.name ?? id,
+			api: s.api!,
+			...(baseUrl ? { baseUrl } : {}),
+			...(s.headers && Object.keys(s.headers).length ? { headers: s.headers } : {}),
+			input: s.input ?? (["text"] as ("text" | "image")[]),
+			...(s.inputLimits && Object.keys(s.inputLimits).length ? { inputLimits: s.inputLimits } : {}),
+			cost: {
+				input: s.cost?.input ?? 0,
+				output: s.cost?.output ?? 0,
+				cacheRead: s.cost?.cacheRead ?? 0,
+				cacheWrite: s.cost?.cacheWrite ?? 0,
+			},
+			...(s.rank !== undefined ? { rank: s.rank } : {}),
+			...(s.label !== undefined && s.label !== "" ? { label: s.label } : {}),
+		};
+		if (raw.type === "classifier") {
+			out.push({
+				type: "classifier",
+				...common,
+				contextWindow: s.contextWindow ?? 32_768,
+				...(s.compat && Object.keys(s.compat).length ? { compat: s.compat } : {}),
+			});
+		} else if (raw.type === "image") {
+			out.push({
+				type: "image",
+				...common,
+				output: s.output ?? ["image"],
+			});
+		}
+	}
 	return out.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || a.id.localeCompare(b.id));
+}
+
+/** All environment variable names referenced by a gateway's URLs, key, or headers. */
+export function gatewayEnvVars(gw: GatewayConfig): string[] {
+	const vars = new Set<string>();
+	const scanUrl = (s: string | undefined) => {
+		if (!s) return;
+		for (const m of s.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) vars.add(m[1]!);
+	};
+	const scanSpec = (s: string | undefined) => {
+		const src = keySource(s);
+		if (src.kind === "env") for (const n of src.names) vars.add(n);
+	};
+	scanUrl(gw.baseUrl);
+	scanSpec(gw.apiKey);
+	for (const v of Object.values(gw.headers ?? {})) scanSpec(v);
+	for (const m of Object.values(gw.models ?? {})) {
+		scanUrl(m.baseUrl);
+		for (const v of Object.values(m.headers ?? {})) scanSpec(v);
+	}
+	return [...vars];
 }
 
 // -- cache ------------------------------------------------------------------------------
@@ -781,6 +956,8 @@ export interface CacheEntry {
 	source: Discovery["source"];
 	models: Discovered[];
 	keyExpires?: string;
+	keySpend?: number;
+	keyMaxBudget?: number;
 }
 
 export interface Cache {
@@ -807,6 +984,8 @@ export function parseCache(raw: unknown): Cache {
 			source: e.source === "litellm" ? "litellm" : "models",
 			models,
 			...(typeof e.keyExpires === "string" ? { keyExpires: e.keyExpires } : {}),
+			...(typeof e.keySpend === "number" && Number.isFinite(e.keySpend) ? { keySpend: e.keySpend } : {}),
+			...(typeof e.keyMaxBudget === "number" && Number.isFinite(e.keyMaxBudget) ? { keyMaxBudget: e.keyMaxBudget } : {}),
 		};
 	}
 	for (const [id, at] of Object.entries(isRecord(raw.failed) ? raw.failed : {})) {
@@ -838,6 +1017,8 @@ export function cacheEntry(baseUrl: string, d: Discovery, now: Date): CacheEntry
 		source: d.source,
 		models: d.models,
 		...(d.keyInfo?.expires ? { keyExpires: d.keyInfo.expires.toISOString() } : {}),
+		...(d.keyInfo?.spend !== undefined ? { keySpend: d.keyInfo.spend } : {}),
+		...(d.keyInfo?.maxBudget !== undefined ? { keyMaxBudget: d.keyInfo.maxBudget } : {}),
 	};
 }
 
@@ -845,10 +1026,15 @@ export function cacheEntry(baseUrl: string, d: Discovery, now: Date): CacheEntry
 export function fromCache(entry: CacheEntry | undefined, baseUrl: string): Discovery | undefined {
 	if (!entry || trimSlash(entry.baseUrl) !== trimSlash(baseUrl)) return undefined;
 	const expires = entry.keyExpires ? new Date(entry.keyExpires) : undefined;
-	return { models: entry.models, source: entry.source, ...(expires && !Number.isNaN(expires.getTime()) ? { keyInfo: { expires } } : {}) };
+	const keyInfo: KeyInfo = {
+		...(expires && !Number.isNaN(expires.getTime()) ? { expires } : {}),
+		...(entry.keySpend !== undefined ? { spend: entry.keySpend } : {}),
+		...(entry.keyMaxBudget !== undefined ? { maxBudget: entry.keyMaxBudget } : {}),
+	};
+	return { models: entry.models, source: entry.source, ...(Object.keys(keyInfo).length ? { keyInfo } : {}) };
 }
 
-// -- key expiry -------------------------------------------------------------------------
+// -- key expiry & budget ----------------------------------------------------------------
 
 export function formatDuration(ms: number): string {
 	const abs = Math.abs(ms);
@@ -867,6 +1053,215 @@ export function keyExpiryNotice(name: string, info: KeyInfo | undefined, now: Da
 	if (left <= 0) return `${name}: the key expired ${formatDuration(left)} ago.`;
 	if (warnDays > 0 && left <= warnDays * 86_400_000) return `${name}: the key expires in ${formatDuration(left)} (${info.expires.toISOString().slice(0, 16).replace("T", " ")} UTC).`;
 	return undefined;
+}
+
+/** One line when a LiteLLM key's spend reaches or exceeds `warnPercent` of its max budget. */
+export function budgetNotice(name: string, info: KeyInfo | undefined, warnPercent: number): string | undefined {
+	if (!info || warnPercent <= 0 || info.spend === undefined || info.maxBudget === undefined || info.maxBudget <= 0) return undefined;
+	const pct = (info.spend / info.maxBudget) * 100;
+	if (pct >= 100) {
+		return `${name}: LiteLLM key budget exhausted ($${info.spend.toFixed(2)} of $${info.maxBudget.toFixed(2)}, ${Math.round(pct)}%).`;
+	}
+	if (pct >= warnPercent) {
+		return `${name}: LiteLLM key budget is at ${Math.round(pct)}% ($${info.spend.toFixed(2)} of $${info.maxBudget.toFixed(2)}).`;
+	}
+	return undefined;
+}
+
+// -- live model probe -------------------------------------------------------------------
+
+export type FetchPostLike = (
+	url: string,
+	init: { method: "POST"; headers: Record<string, string>; body: string; signal: AbortSignal },
+) => Promise<FetchResponseLike>;
+
+export interface ProbeResult {
+	ok: boolean;
+	api: GatewayApi;
+	modelId: string;
+	url: string;
+	latencyMs: number;
+	status?: number;
+	maxTokensField?: "max_completion_tokens" | "max_tokens";
+	toolsAccepted?: boolean;
+	usageReported?: boolean;
+	recommendations: string[];
+	error?: string;
+}
+
+export interface ProbeDeps {
+	fetch: FetchPostLike;
+	key?: string;
+	headers?: Record<string, string>;
+	authHeader?: boolean;
+	signal: AbortSignal;
+	env: Record<string, string | undefined>;
+}
+
+/**
+ * Sends a tiny, non-destructive probe request to verify auth, wire protocol, token-limit field
+ * spelling, tool calling acceptance, and usage reporting for a gateway model.
+ */
+export async function probeGatewayModel(
+	baseUrl: string,
+	api: GatewayApi,
+	modelId: string,
+	deps: ProbeDeps,
+): Promise<ProbeResult> {
+	const base = trimSlash(baseUrl);
+	const started = Date.now();
+	const recommendations: string[] = [];
+	const buildHeaders = (isAnthropic: boolean): Record<string, string> => {
+		const h: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json", ...deps.headers };
+		if (deps.key) {
+			if (isAnthropic && !deps.authHeader) {
+				if (!Object.keys(h).some((k) => k.toLowerCase() === "x-api-key")) h["x-api-key"] = deps.key;
+			} else if (!Object.keys(h).some((k) => k.toLowerCase() === "authorization")) {
+				h.Authorization = `Bearer ${deps.key}`;
+			}
+		}
+		if (isAnthropic && !Object.keys(h).some((k) => k.toLowerCase() === "anthropic-version")) {
+			h["anthropic-version"] = "2023-06-01";
+		}
+		return h;
+	};
+
+	const post = async (url: string, body: Record<string, unknown>, isAnthropic = false) => {
+		const res = await deps.fetch(url, { method: "POST", headers: buildHeaders(isAnthropic), body: JSON.stringify(body), signal: deps.signal });
+		const text = await res.text();
+		let json: unknown;
+		try {
+			json = JSON.parse(text);
+		} catch {
+			json = undefined;
+		}
+		return { ok: res.ok, status: res.status, text, json };
+	};
+
+	try {
+		if (api === "anthropic-messages") {
+			const url = `${base}/messages`;
+			const r = await post(
+				url,
+				{
+					model: modelId,
+					max_tokens: 16,
+					messages: [{ role: "user", content: "Reply with ok." }],
+					tools: [{ name: "ping", description: "No-op probe", input_schema: { type: "object", properties: {} } }],
+				},
+				true,
+			);
+			const latencyMs = Date.now() - started;
+			if (!r.ok) {
+				if (r.status === 401 || r.status === 403) recommendations.push('If this proxy expects Bearer auth instead of x-api-key, set "authHeader": true.');
+				return { ok: false, api, modelId, url, latencyMs, status: r.status, recommendations, error: `HTTP ${r.status}: ${errorText(r.text)}` };
+			}
+			const usageReported = isRecord(r.json) && isRecord(r.json.usage);
+			return { ok: true, api, modelId, url, latencyMs, status: r.status, toolsAccepted: true, usageReported, recommendations };
+		}
+
+		if (api === "openai-responses") {
+			const url = `${base}/responses`;
+			const r = await post(url, {
+				model: modelId,
+				input: "Reply with ok.",
+				max_output_tokens: 16,
+				store: false,
+			});
+			const latencyMs = Date.now() - started;
+			if (!r.ok) {
+				return { ok: false, api, modelId, url, latencyMs, status: r.status, recommendations, error: `HTTP ${r.status}: ${errorText(r.text)}` };
+			}
+			const usageReported = isRecord(r.json) && isRecord(r.json.usage);
+			return { ok: true, api, modelId, url, latencyMs, status: r.status, toolsAccepted: true, usageReported, recommendations };
+		}
+
+		if (api === "google-generative-ai") {
+			const url = `${base}/models/${encodeURIComponent(modelId)}:generateContent`;
+			const r = await post(url, {
+				contents: [{ role: "user", parts: [{ text: "Reply with ok." }] }],
+				generationConfig: { maxOutputTokens: 16 },
+			});
+			const latencyMs = Date.now() - started;
+			if (!r.ok) {
+				return { ok: false, api, modelId, url, latencyMs, status: r.status, recommendations, error: `HTTP ${r.status}: ${errorText(r.text)}` };
+			}
+			const usageReported = isRecord(r.json) && isRecord(r.json.usageMetadata);
+			return { ok: true, api, modelId, url, latencyMs, status: r.status, toolsAccepted: true, usageReported, recommendations };
+		}
+
+		// Default: openai-completions — probe max_completion_tokens + tools first, then isolate failures.
+		const url = `${base}/chat/completions`;
+		const basePayload = { model: modelId, messages: [{ role: "user", content: "Reply with ok." }] };
+		const dummyTools = [{ type: "function", function: { name: "ping", description: "No-op probe", parameters: { type: "object", properties: {} } } }];
+
+		let maxTokensField: "max_completion_tokens" | "max_tokens" = "max_completion_tokens";
+		let toolsAccepted = true;
+		let r = await post(url, { ...basePayload, max_completion_tokens: 16, tools: dummyTools });
+
+		if (!r.ok && (r.status === 400 || r.status === 422)) {
+			const msg = errorText(r.text);
+			// Try max_tokens fallback first
+			const retryMax = await post(url, { ...basePayload, max_tokens: 16, tools: dummyTools });
+			if (retryMax.ok) {
+				r = retryMax;
+				maxTokensField = "max_tokens";
+				recommendations.push('Set "compat": { "maxTokensField": "max_tokens" } (server rejected max_completion_tokens).');
+			} else {
+				// Try without tools to see if tool calling itself was rejected
+				const retryNoTools = await post(url, { ...basePayload, max_tokens: 16 });
+				if (retryNoTools.ok) {
+					r = retryNoTools;
+					maxTokensField = "max_tokens";
+					toolsAccepted = false;
+					recommendations.push(`Tool calling was rejected (${msg}); check the server's tool-call parser flags (e.g. vLLM --enable-auto-tool-choice).`);
+				}
+			}
+		}
+
+		const latencyMs = Date.now() - started;
+		if (!r.ok) {
+			return {
+				ok: false,
+				api,
+				modelId,
+				url,
+				latencyMs,
+				status: r.status,
+				recommendations,
+				error: `HTTP ${r.status}: ${errorText(r.text)}`,
+			};
+		}
+		const usageReported = isRecord(r.json) && isRecord(r.json.usage);
+		if (!usageReported) recommendations.push('Usage was omitted; if streaming also omits usage, set "compat": { "supportsUsageInStreaming": false }.');
+		return { ok: true, api, modelId, url, latencyMs, status: r.status, maxTokensField, toolsAccepted, usageReported, recommendations };
+	} catch (e) {
+		return {
+			ok: false,
+			api,
+			modelId,
+			url: base,
+			latencyMs: Date.now() - started,
+			recommendations,
+			error: describeFailure(e, baseUrl, deps.env),
+		};
+	}
+}
+
+export function formatProbeReport(gwId: string, result: ProbeResult): string {
+	const head = `${gwId}/${result.modelId} [${result.api}] — ${result.ok ? "OK" : "FAILED"} (${result.latencyMs} ms)`;
+	const lines = [head, `  endpoint: ${result.url}`];
+	if (result.error) lines.push(`  error: ${result.error}`);
+	if (result.ok) {
+		const checks = [
+			...(result.maxTokensField ? [`tokens=${result.maxTokensField}`] : []),
+			...(result.toolsAccepted !== undefined ? [`tools=${result.toolsAccepted ? "ok" : "rejected"}`] : []),
+			...(result.usageReported !== undefined ? [`usage=${result.usageReported ? "ok" : "missing"}`] : []),
+		];
+		if (checks.length) lines.push(`  checks: ${checks.join(", ")}`);
+	}
+	for (const rec of result.recommendations) lines.push(`  hint: ${rec}`);
+	return lines.join("\n");
 }
 
 // -- network diagnostics ----------------------------------------------------------------
