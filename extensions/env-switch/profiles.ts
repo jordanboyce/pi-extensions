@@ -551,26 +551,58 @@ export function findSecretLeak(toolName: string, input: unknown, secrets: Record
 	return undefined;
 }
 
-/** Env var -> pi provider id, used only to hint when auth.json may shadow a switched key. */
-export const PROVIDER_ENV: Record<string, string> = {
+/** Env var -> pi provider id(s), used only to hint when auth.json may shadow a switched key. */
+export const PROVIDER_ENV: Record<string, string | readonly string[]> = {
 	AI_GATEWAY_API_KEY: "vercel-ai-gateway",
+	ANT_LING_API_KEY: "ant-ling",
 	ANTHROPIC_API_KEY: "anthropic",
+	ANTHROPIC_AUTH_TOKEN: "anthropic",
+	ANTHROPIC_OAUTH_TOKEN: "anthropic",
+	AZURE_OPENAI_API_KEY: "azure",
 	BASETEN_API_KEY: "baseten",
 	CEREBRAS_API_KEY: "cerebras",
+	CLOUDFLARE_API_KEY: ["cloudflare-workers-ai", "cloudflare-ai-gateway"],
+	COPILOT_GITHUB_TOKEN: "github-copilot",
 	DEEPSEEK_API_KEY: "deepseek",
 	FIREWORKS_API_KEY: "fireworks",
 	GEMINI_API_KEY: "google",
+	GOOGLE_CLOUD_API_KEY: "google-vertex",
 	GROQ_API_KEY: "groq",
 	HF_TOKEN: "huggingface",
+	KIMI_API_KEY: "kimi-coding",
+	META_API_KEY: "meta",
+	MINIMAX_API_KEY: "minimax",
+	MINIMAX_CN_API_KEY: "minimax-cn",
 	MISTRAL_API_KEY: "mistral",
+	MOONSHOT_API_KEY: ["moonshotai", "moonshotai-cn"],
 	NVIDIA_API_KEY: "nvidia",
 	OPENAI_API_KEY: "openai",
-	OPENCODE_API_KEY: "opencode",
+	OPENCODE_API_KEY: ["opencode", "opencode-go"],
 	OPENROUTER_API_KEY: "openrouter",
+	QWEN_TOKEN_PLAN_API_KEY: ["qwen-token-plan", "qwen-token-plan-individual"],
+	QWEN_TOKEN_PLAN_CN_API_KEY: ["qwen-token-plan-cn", "qwen-token-plan-individual-cn"],
+	QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY: "qwen-token-plan-individual",
+	QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY: "qwen-token-plan-individual-cn",
+	QWEN_TOKEN_PLAN_TEAM_API_KEY: "qwen-token-plan",
+	QWEN_TOKEN_PLAN_TEAM_CN_API_KEY: "qwen-token-plan-cn",
+	RADIUS_API_KEY: "radius",
 	TOGETHER_API_KEY: "together",
 	TYPESAFE_API_KEY: "typesafe",
 	XAI_API_KEY: "xai",
+	XIAOMI_API_KEY: "xiaomi",
+	XIAOMI_TOKEN_PLAN_AMS_API_KEY: "xiaomi-token-plan-ams",
+	XIAOMI_TOKEN_PLAN_CN_API_KEY: "xiaomi-token-plan-cn",
+	XIAOMI_TOKEN_PLAN_SGP_API_KEY: "xiaomi-token-plan-sgp",
+	ZAI_API_KEY: "zai",
+	ZAI_CODING_CN_API_KEY: "zai-coding-cn",
 };
+
+/** Returns the built-in pi provider id(s) that read `envVar`. */
+export function providersForEnvVar(envVar: string): readonly string[] {
+	const mapped = PROVIDER_ENV[envVar];
+	if (!mapped) return [];
+	return typeof mapped === "string" ? [mapped] : mapped;
+}
 
 const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 

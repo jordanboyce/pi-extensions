@@ -25,7 +25,7 @@ import {
 	mergeReresolved,
 	normalizeRemoteUrl,
 	parsePin,
-	PROVIDER_ENV,
+	providersForEnvVar,
 	redactJson,
 	redactText,
 	rememberedProfile,
@@ -257,9 +257,7 @@ export default async function envSwitch(pi: ExtensionAPI) {
 		try {
 			const auth = (await readJson(join(getAgentDir(), "auth.json"))) as Record<string, unknown> | undefined;
 			if (!auth) return;
-			const shadowed = Object.keys(resolved.values)
-				.map((k) => PROVIDER_ENV[k])
-				.filter((p): p is string => !!p && p in auth);
+			const shadowed = [...new Set(Object.keys(resolved.values).flatMap(providersForEnvVar).filter((p) => p in auth))];
 			if (shadowed.length) {
 				warnedShadow = true;
 				ctx.ui.notify(

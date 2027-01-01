@@ -168,6 +168,11 @@ it("registers a LiteLLM gateway with pi 1.9-1.12 fields and selects defaultModel
 							contextWindow: 32768,
 							maxTokens: 8192,
 						},
+						"qwen3-preset": {
+							preset: "vllm-qwen3",
+							label: "preset",
+							rank: 1,
+						},
 						"z-primary-coder": {
 							name: "Primary Coder",
 							label: "INL primary",
@@ -180,6 +185,16 @@ it("registers a LiteLLM gateway with pi 1.9-1.12 fields and selects defaultModel
 							inputLimits: { images: { resize: { maxWidth: 1568, maxHeight: 1568, jpegQuality: 80 } } },
 							contextWindow: 131072,
 							maxTokens: 16384,
+						},
+						"judge-v1": {
+							type: "classifier",
+							api: "typesafe-system-one",
+							contextWindow: 32768,
+						},
+						"flux-v1": {
+							type: "image",
+							api: "openrouter-images",
+							output: ["image"],
 						},
 					},
 				},
@@ -248,6 +263,7 @@ it("registers a LiteLLM gateway with pi 1.9-1.12 fields and selects defaultModel
 			gwModels.map((m) => ({ id: m.id, label: m.label, rank: m.rank })),
 			[
 				{ id: "z-primary-coder", label: "INL primary", rank: 0 },
+				{ id: "qwen3-preset", label: "preset", rank: 1 },
 				{ id: "a-fallback", label: "fallback", rank: 2 },
 			],
 		);

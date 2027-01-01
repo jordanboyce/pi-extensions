@@ -10,6 +10,7 @@ import {
 	interpolate,
 	normalizeRemoteUrl,
 	parsePin,
+	providersForEnvVar,
 	redactJson,
 	redactText,
 	resolveProfile,
@@ -255,4 +256,16 @@ describe("validateConfig", () => {
 		assert.ok(validateConfig({ profiles: { a: { guard: ["\\bgit\\s+push\\b"] } } }).config);
 		assert.ok(validateConfig({ profiles: { a: { unset: ["X"], redact: ["Y"], warn: "w" } }, rules: [{ profile: "a", path: ["p", "q"] }], redact: false }).config);
 	});
+
+	it("maps pi built-in provider env vars including multi-provider keys", () => {
+		assert.deepEqual(providersForEnvVar("RADIUS_API_KEY"), ["radius"]);
+		assert.deepEqual(providersForEnvVar("ANTHROPIC_AUTH_TOKEN"), ["anthropic"]);
+		assert.deepEqual(providersForEnvVar("COPILOT_GITHUB_TOKEN"), ["github-copilot"]);
+		assert.deepEqual(providersForEnvVar("OPENCODE_API_KEY"), ["opencode", "opencode-go"]);
+		assert.deepEqual(providersForEnvVar("CLOUDFLARE_API_KEY"), ["cloudflare-workers-ai", "cloudflare-ai-gateway"]);
+		assert.deepEqual(providersForEnvVar("MOONSHOT_API_KEY"), ["moonshotai", "moonshotai-cn"]);
+		assert.deepEqual(providersForEnvVar("QWEN_TOKEN_PLAN_API_KEY"), ["qwen-token-plan", "qwen-token-plan-individual"]);
+		assert.deepEqual(providersForEnvVar("UNRELATED_VAR"), []);
+	});
 });
+

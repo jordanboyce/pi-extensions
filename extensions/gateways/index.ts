@@ -374,6 +374,11 @@ export default async function gateways(pi: ExtensionAPI) {
 			} catch (e) {
 				state.baseUrl = undefined;
 				state.error = `baseUrl: ${(e as Error).message}`;
+				try {
+					pi.unregisterProvider?.(state.id);
+				} catch {
+					// non-fatal cleanup when profile removes a baseUrl variable
+				}
 				continue;
 			}
 			state.keyRejected = false;
@@ -453,8 +458,8 @@ export default async function gateways(pi: ExtensionAPI) {
 		];
 		const defaultModel = state.gw.defaultModel?.trim();
 		if (defaultModel) {
-			const found = listed.some((m) => m.id === defaultModel);
-			lines.push(`  default: ${defaultModel}${found ? "" : " (not in listed models)"}`);
+			const found = listed.some((m) => (!m.type || m.type === "chat") && m.id === defaultModel);
+			lines.push(`  default: ${defaultModel}${found ? "" : " (not in listed chat models)"}`);
 		}
 		const info = state.discovery?.keyInfo;
 		if (info?.expires) {

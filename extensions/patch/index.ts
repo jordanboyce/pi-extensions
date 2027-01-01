@@ -400,7 +400,7 @@ export default function patchExtension(pi: ExtensionAPI) {
 		const detail = (res.stderr || res.stdout).trim();
 
 		if (res.code === 0) {
-			pi.events.emit("patch:applied", {
+			pi.events?.emit("patch:applied", {
 				repoRoot,
 				patchPath,
 				mode,
